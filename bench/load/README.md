@@ -126,3 +126,8 @@ time ratios, pooling the three families within each setting. Compare final
 fill, duplicate directions, individual families and application counts
 before interpreting a time difference. Checks on logged numbers cannot
 independently establish a true residual or reconstruct an unrecorded factor.
+
+The checker reconciles regular 60-application limit stops across the full
+stream, prints their count and exits with failure if any occurred. Settings
+with such stops have no solve-time ratio. Malformed records, breakdowns and
+other unexpected failures stop the checker immediately.

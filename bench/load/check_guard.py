@@ -31,7 +31,11 @@ def check_solve(solve, diag):
         solve["restart"] == 8 and 1 <= len(curve) == solve["calls"] <= 60, "solve calls"
     )
     require(all(isfinite(x) and x >= 0 for x in curve), "residual")
-    require(solve["flag"] == "converged" and curve[-1] <= 1e-10, "failed solve")
+    require(
+        (solve["flag"] == "converged" and curve[-1] <= 1e-10)
+        or (solve["flag"] == "limit" and len(curve) == 60 and curve[-1] > 1e-10),
+        "invalid stop or failed solve",
+    )
     require(all(x > 1e-10 for x in curve[:-1]), "late stop")
     scaled = diag["double_G"]
     require(
@@ -187,6 +191,7 @@ def report(stream):
             hashes[meta["family"]].append(hashlib.sha256(b).hexdigest())
     rng = np.random.default_rng(13904)
     costs = defaultdict(list)
+    failures = defaultdict(int)
     calls = 0
     for rep, setting, family, index in product(range(3), SETTINGS, FAMILIES, range(3)):
         rec = json.loads(next(stream))
@@ -211,6 +216,11 @@ def report(stream):
         elif index == 1:
             check_twins(first, arms)
         calls += sum(row["applications"] for row in arms.values())
+        # Finish auditing the entire stream when a regular limit is reached.
+        # A failed setting never contributes ratios or returns success.
+        failures[setting] += sum(
+            s["flag"] == "limit" for row in arms.values() for s in row["solves"]
+        )
         metric = "single_s" if index < 2 else "four_s"
         for name in ARMS[:-1]:
             ratio = arms["signed"][metric] / arms[name][metric]
@@ -220,13 +230,22 @@ def report(stream):
         0 < seconds <= 900 and not stream.read().strip(), "incomplete or extra records"
     )
     print("applications", calls, "calibration seconds", seconds)
+    for setting, count in failures.items():
+        print("setting", setting, "solve limits", count)
     for key, ratios in costs.items():
+        if failures[key[0]]:
+            continue
         print(
             *key,
             "signed/reference min median max",
             min(ratios),
             median(ratios),
             max(ratios),
+        )
+
+    if sum(failures.values()):
+        raise SystemExit(
+            f"{sum(failures.values())} failed solves at the application limit"
         )
 
 
@@ -263,6 +282,16 @@ def smoke(path):
         except ValueError:
             continue
         raise AssertionError(field)
+    # Reject a premature limit flag.
+    diag = pairs[0]["signed"]["diagnostics"][0]
+    solve = deepcopy(pairs[0]["signed"]["solves"][0])
+    solve["flag"] = "limit"
+    try:
+        check_solve(solve, diag)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("premature limit")
     print("guard ledger check passed")
 
 
