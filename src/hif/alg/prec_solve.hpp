@@ -33,6 +33,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <iterator>
 #include <list>
 #include <type_traits>
@@ -202,8 +203,8 @@ inline typename std::enable_if<!CcsType::ROW_MAJOR, T>::type prec_solve_ldu(
 /// The overall complexity is linear assuming the local nnz are bounded by a
 /// constant.
 template <class UType, class DiagType, class LType, class RhsType>
-inline void prec_solve_ldu(const UType &U, const DiagType &d, const LType &L,
-                           RhsType &y) {
+inline void prec_solve_ldu(const UType& U, const DiagType& d, const LType& L,
+                           RhsType& y) {
   using size_type = typename LType::size_type;
 
   const size_type m = U.nrows();
@@ -238,9 +239,9 @@ inline void prec_solve_ldu(const UType &U, const DiagType &d, const LType &L,
 /// \sa prec_solve_ldu
 template <class UType, class DiagType, class LType, class RhsValueType,
           std::size_t Nrhs>
-inline void prec_solve_ldu_mrhs(const UType &U, const DiagType &d,
-                                const LType &                          L,
-                                Array<std::array<RhsValueType, Nrhs>> &y) {
+inline void prec_solve_ldu_mrhs(const UType& U, const DiagType& d,
+                                const LType&                           L,
+                                Array<std::array<RhsValueType, Nrhs>>& y) {
   using size_type = typename LType::size_type;
 
   const size_type m = U.nrows();
@@ -282,8 +283,8 @@ inline void prec_solve_ldu_mrhs(const UType &U, const DiagType &d,
 /// The overall complexity is linear assuming the local nnz are bounded by a
 /// constant.
 template <class UType, class DiagType, class LType, class RhsType>
-inline void prec_solve_utdlt(const UType &U, const DiagType &d, const LType &L,
-                             RhsType &y) {
+inline void prec_solve_utdlt(const UType& U, const DiagType& d, const LType& L,
+                             RhsType& y) {
   using size_type = typename LType::size_type;
 
   const size_type m = U.nrows();
@@ -318,6 +319,7 @@ inline void prec_solve_utdlt(const UType &U, const DiagType &d, const LType &L,
 /// \param[in] last_dim dimension for last level
 /// \param[out] y solution vector
 /// \param[out] work work space
+/// \param[in,out] ldu_seconds optional accumulated triangular solve time
 ///
 /// Regarding preconditioner, C++ generic programming is used, i.e. the member
 /// interfaces of \ref Prec are implicitly assumed. Also, for \b most cases,
@@ -330,8 +332,9 @@ inline void prec_solve_utdlt(const UType &U, const DiagType &d, const LType &L,
 ///
 /// \sa compute_prec_work_space
 template <class PrecItr, class RhsType, class SolType, class WorkType>
-inline void prec_solve(PrecItr prec_itr, const RhsType &b,
-                       const std::size_t last_dim, SolType &y, WorkType &work) {
+inline void prec_solve(PrecItr prec_itr, const RhsType& b,
+                       const std::size_t last_dim, SolType& y, WorkType& work,
+                       double* ldu_seconds = nullptr) {
   using prec_type = typename std::remove_const<
       typename std::iterator_traits<PrecItr>::value_type>::type;
   using interface_value_type =
@@ -350,10 +353,19 @@ inline void prec_solve(PrecItr prec_itr, const RhsType &b,
   hif_assert(b.size() == y.size(), "solution and rhs sizes should match");
 
   // preparations
-  const auto &    prec = *prec_itr;
+  const auto&     prec = *prec_itr;
   const size_type m = prec.m, n = prec.n, nm = n - m;
   const auto &    p = prec.p, &q_inv = prec.q_inv;
   const auto &    s = prec.s, &t = prec.t;
+
+  auto solve_block = [&]() {
+    using Clock      = std::chrono::steady_clock;
+    const auto start = ldu_seconds ? Clock::now() : Clock::time_point{};
+    internal::prec_solve_ldu(prec.U_B, prec.d_B, prec.L_B, work);
+    if (ldu_seconds)
+      *ldu_seconds +=
+          std::chrono::duration<double>(Clock::now() - start).count();
+  };
 
   // first compute the permutated vector (1:m), and store it to work(1:m)
   for (size_type i = 0u; i < m; ++i) work[i] = s[p[i]] * b[p[i]];
@@ -361,7 +373,7 @@ inline void prec_solve(PrecItr prec_itr, const RhsType &b,
   // compute the E part only if E is not empty
   if (nm) {
     // solve for work(1:m)=inv(U)*inv(B)*inv(L)*work(1:m), this is done inplace
-    internal::prec_solve_ldu(prec.U_B, prec.d_B, prec.L_B, work);
+    solve_block();
     // then compute y(m+1:n) = E*work(1:m)
     prec.E.multiply_nt_low(&work[0], y.data() + m);
     // then subtract b from the y(m+1:n)
@@ -381,11 +393,11 @@ inline void prec_solve(PrecItr prec_itr, const RhsType &b,
     }
   } else {
     auto  y_mn      = interface_array_type(nm, y.data() + m, WRAP);
-    auto *work_next = &work[n];  // advance to next buffer region
+    auto* work_next = &work[n];  // advance to next buffer region
     auto  work_b    = work_array_type(nm, &work[0] + m, WRAP);
     std::copy(y_mn.cbegin(), y_mn.cend(), work_b.begin());
     // rec call, note that y_mn should store the solution
-    prec_solve(++prec_itr, work_b, last_dim, y_mn, work_next);
+    prec_solve(++prec_itr, work_b, last_dim, y_mn, work_next, ldu_seconds);
   }
 
   // copy y(m+1:n) to work(m+1:n)
@@ -403,7 +415,7 @@ inline void prec_solve(PrecItr prec_itr, const RhsType &b,
   }
 
   // solve for work(1:m)=inv(U)*inv(B)*inv(L)*work(1:m), inplace
-  internal::prec_solve_ldu(prec.U_B, prec.d_B, prec.L_B, work);
+  solve_block();
 
   // Now, we have work(1:n) storing the complete solution before final scaling
   // and permutation
@@ -426,10 +438,10 @@ inline void prec_solve(PrecItr prec_itr, const RhsType &b,
 template <class PrecItr, class RhsValueType, class SolValueType,
           class WorkValueType, std::size_t Nrhs>
 inline void prec_solve_mrhs(PrecItr prec_itr,
-                            const Array<std::array<RhsValueType, Nrhs>> &b,
+                            const Array<std::array<RhsValueType, Nrhs>>& b,
                             const std::size_t                       last_dim,
-                            Array<std::array<SolValueType, Nrhs>> & y,
-                            Array<std::array<WorkValueType, Nrhs>> &work) {
+                            Array<std::array<SolValueType, Nrhs>>&  y,
+                            Array<std::array<WorkValueType, Nrhs>>& work) {
   using prec_type = typename std::remove_const<
       typename std::iterator_traits<PrecItr>::value_type>::type;
   using interface_value_type = SolValueType;
@@ -446,7 +458,7 @@ inline void prec_solve_mrhs(PrecItr prec_itr,
   hif_assert(b.size() == y.size(), "solution and rhs sizes should match");
 
   // preparations
-  const auto &    prec = *prec_itr;
+  const auto&     prec = *prec_itr;
   const size_type m = prec.m, n = prec.n, nm = n - m;
   const auto &    p = prec.p, &q_inv = prec.q_inv;
   const auto &    s = prec.s, &t = prec.t;
@@ -539,9 +551,9 @@ inline void prec_solve_mrhs(PrecItr prec_itr,
 /// \param[out] work work space
 /// \sa prec_solve
 template <class PrecItr, class RhsType, class SolType, class WorkType>
-inline void prec_solve_tran(PrecItr prec_itr, const RhsType &b,
-                            const std::size_t last_dim, SolType &y,
-                            WorkType &work) {
+inline void prec_solve_tran(PrecItr prec_itr, const RhsType& b,
+                            const std::size_t last_dim, SolType& y,
+                            WorkType& work) {
   using prec_type = typename std::remove_const<
       typename std::iterator_traits<PrecItr>::value_type>::type;
   using interface_value_type =
@@ -555,7 +567,7 @@ inline void prec_solve_tran(PrecItr prec_itr, const RhsType &b,
   hif_assert(b.size() == y.size(), "solution and rhs sizes should match");
 
   // preparations
-  const auto &    prec = *prec_itr;
+  const auto&     prec = *prec_itr;
   const size_type m = prec.m, n = prec.n, nm = n - m;
   const auto &    p_inv = prec.p_inv, &q = prec.q;
   const auto &    s = prec.s, &t = prec.t;
@@ -587,7 +599,7 @@ inline void prec_solve_tran(PrecItr prec_itr, const RhsType &b,
   } else {
     // recursive call
     auto  y_mn      = interface_array_type(nm, y.data() + m, WRAP);
-    auto *work_next = &work[n];  // advance to next buffer region
+    auto* work_next = &work[n];  // advance to next buffer region
     auto  work_b    = work_array_type(nm, &work[0] + m, WRAP);
     std::copy(y_mn.cbegin(), y_mn.cend(), work_b.begin());
     // rec call, note that y_mn should store the solution
