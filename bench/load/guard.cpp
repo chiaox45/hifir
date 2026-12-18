@@ -128,8 +128,9 @@ int load_read(Build* b, void (*emit)(const char*, Size, const double*)) {
     IDs rows(b->factor.nrows());
     std::iota(rows.begin(), rows.end(), 0);
     IDs cols = rows;
-    for (Size k = 0; k < b->factor.levels(); ++k) {
-      const auto& p = b->factor.prec(k);
+    // levels() includes the terminal dense solver, stored inside the last
+    // Prec. Iterating the stored blocks avoids a past-the-end access.
+    for (const auto& p : b->factor.precs()) {
       row("level", p.n, p.m, p.L_B.nnz(), p.U_B.nnz(), p.E.nnz(), p.F.nnz());
       IDs r(p.n), c(p.n);
       for (Size i = 0; i < p.n; ++i) {

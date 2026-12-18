@@ -65,7 +65,8 @@ g++ -std=c++17 -O2 -Wall -Wextra -fopenmp -fPIC -shared -Isrc bench/load/guard.c
 python bench/load/guard.py build-release/guard.so check
 ```
 
-The check exercises all arms on a four-row fixture. Run calibration separately.
+The check exercises all arms on a four-row fixture and inspects terminal QR
+on a 16-row tridiagonal. Run calibration separately.
 
 ```sh
 (ulimit -v 2097152 && timeout 900 python bench/load/guard.py build-release/guard.so calibrate > build-release/guard.jsonl)

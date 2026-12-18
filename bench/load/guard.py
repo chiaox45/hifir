@@ -252,7 +252,7 @@ def block(lib, a, setting, family, other, index, rng):
 
 
 def check(lib):
-    """Test the bridge and projection on a four-row counterexample only."""
+    """Check four-row projections and a tridiagonal terminal QR trace."""
     a = np.eye(4)
     a[2, 1], a[3, :2] = 0.11, 0.09
     a = csr_matrix(a)
@@ -280,6 +280,17 @@ def check(lib):
         json.dumps(rows, allow_nan=False)
     assert same_objective([b], [-b])
     assert not same_objective([b], [np.ones(4)])
+    # The dense solver occupies a logical level inside the last sparse block.
+    line = diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(16, 16), format="csr")
+    rhs = np.ones(16)
+    for probes in ([], [rhs]):
+        with build(lib, line, (0.0001, 10.0), probes, False) as (g, handle):
+            assert norm(rhs - line @ g(rhs)) < 1e-11
+            trace, _ = inspect(lib, handle)
+            terminal = trace["factor"][0]["terminal"]
+            assert 0 < terminal < 16
+            assert sum(level["m"] for level in trace["level"]) + terminal == 16
+            assert len(trace["level"]) == 1
     print("guard bridge and projection checks passed")
 
 
