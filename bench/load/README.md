@@ -104,3 +104,24 @@ the next family. Absolute and signed use the same actual probes.
   largest singular value. Distances compare to stock, or to the unscaled
   version of the same factor for the doubled-action control. Missing steps
   after breakdown stay absent. Inspect failed scale checks before attribution.
+
+### Validate the calibration record
+
+```sh
+python bench/load/check_guard.py --check build-release/guard.so
+python bench/load/check_guard.py < build-release/guard.jsonl
+```
+
+The first command uses four synthetic rows and rejects deliberately corrupted
+counts, costs, probes and pattern differences. The second checks the full
+sequence of settings, load hashes, arm order, trial costs, storage, exchange
+samples, diagnostic bounds, scaled spaces and solve calls. Opposite single
+setups give an internal replay. A signed build for one twin and the wrong
+build for the other have the same setup load and must reproduce each other's
+exchanges and residual curves. They are dependent observations.
+
+Preserve any failed block. A successful report gives descriptive paired
+time ratios, pooling the three families within each setting. Compare final
+fill, duplicate directions, individual families and application counts
+before interpreting a time difference. Checks on logged numbers cannot
+independently establish a true residual or reconstruct an unrecorded factor.

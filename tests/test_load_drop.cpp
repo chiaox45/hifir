@@ -194,6 +194,7 @@ TEST(LoadDrop, Permuted) {
     EXPECT_DOUBLE_EQ(g.state.front().y[i], p.s[p.p[i]] * g.probes[0][p.p[i]]);
   }
 }
+
 /// \brief Discard a real exchange on an AUTO retry. The resulting action
 /// must agree with the pivot-only build even when sampling is disabled.
 TEST(LoadDrop, DiscardedExchange) {
@@ -230,5 +231,69 @@ TEST(LoadDrop, DiscardedExchange) {
   retry.solve(b, x);
   direct.solve(b, y);
   for (int i = 0; i < 20; ++i) EXPECT_DOUBLE_EQ(x[i], y[i]);
+}
+
+/// \brief Both omission modes must propagate the signed retained term.
+/// The second setup coordinate is zero but the pivot sees -1/4. The last
+/// RHS coordinate is downstream of the choice and cannot affect the gain.
+TEST(LoadDrop, SignedForwardState) {
+  std::ptrdiff_t ptr[]  = {0, 1, 3, 5, 8};
+  int            cols[] = {0, 0, 1, 1, 2, 0, 1, 3};
+  double         val[]  = {1, -.25, 1, .11, 1, .09, .075, 1};
+  Matrix         A(4, ptr, cols, val, true);
+  auto           opts = hif::DEFAULT_PARAMS;
+  opts.no_pre = opts.threads = 1;
+  opts.tau_L = opts.tau_U = .30;
+  Solver         M;
+  hif::HoldTrace t;
+  hif::LoadDrop  g;
+  t.load = &g;
+  for (bool absolute : {false, true}) {
+    g.absolute = absolute;
+    for (double tail : {0., -7.}) {
+      g.probes = {{-1, 0, 0, tail}};
+      M.factorize(A, opts, 0, &t);
+      const auto& a = g.passes.front();
+      ASSERT_EQ(a.swaps, 1u);
+      ASSERT_EQ(a.sample.size(), 1u);
+      EXPECT_EQ(a.sample.front().column, 1u);
+      EXPECT_EQ(a.sample.front().restored, 3u);
+      EXPECT_NEAR(a.gain, .01875 * (2 * .09 + .01875) - .0275 * .0275, 1e-15);
+      const auto& w = g.state.front();
+      EXPECT_DOUBLE_EQ(w.y[1], -.25);
+      EXPECT_DOUBLE_EQ(w.y[3], tail + .01875);
+      EXPECT_DOUBLE_EQ(w.debt[2], absolute ? .0275 : -.0275);
+      EXPECT_DOUBLE_EQ(w.debt[3], absolute ? .09 : -.09);
+    }
+  }
+}
+
+/// \brief A beneficial local exchange is still forbidden below the
+/// half-magnitude boundary. Exactly half is eligible. Flipping and
+/// scaling a setup direction preserves decisions and scales gain quadratically.
+TEST(LoadDrop, CoefficientFloor) {
+  std::ptrdiff_t ptr[]  = {0, 1, 2, 4, 7};
+  int            cols[] = {0, 1, 1, 2, 0, 1, 3};
+  double         val[]  = {1, 1, .125, 1, .09375, .0625, 1};
+  Matrix         A(4, ptr, cols, val, true);
+  auto           opts = hif::DEFAULT_PARAMS;
+  opts.no_pre = opts.threads = 1;
+  opts.tau_L = opts.tau_U = .30;
+  Solver         M;
+  hif::HoldTrace t;
+  hif::LoadDrop  g;
+  t.load = &g;
+  for (double x : {1., -2.}) {
+    g.probes = {{2 * x, x, 0, 0}};
+    M.factorize(A, opts, 0, &t);
+    ASSERT_EQ(g.passes.front().swaps, 1u);
+    EXPECT_DOUBLE_EQ(g.passes.front().gain,
+                     x * x * (.0625 * (.375 + .0625) - .125 * .125));
+  }
+  val[5] = .05;
+  M.factorize(A, opts, 0, &t);
+  EXPECT_EQ(g.passes.front().conflicts, 1u);
+  EXPECT_EQ(g.passes.front().swaps, 0u);
+  EXPECT_EQ(*M.prec(0).L_B.row_ind_cbegin(1), 2);
 }
 }  // namespace
