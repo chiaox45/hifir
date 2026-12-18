@@ -95,6 +95,9 @@ inline CsType pivot_level_factorize(
   DefaultTimer timer;
 
   // build counterpart type
+#ifdef HIF_ALLOCATION_AUDIT
+  HIF_ALLOCATION_AUDIT(begin(A, cur_level, true, HIF_RESERVE_FAC));
+#endif
   other_type A_counterpart(A);
 
   // now use our trait and its static methods to precisely determine the ccs
@@ -193,6 +196,9 @@ inline CsType pivot_level_factorize(
   do {
     const size_type rsv_fac =
         HIF_RESERVE_FAC <= 0 ? std::ceil(opts.alpha_U) : HIF_RESERVE_FAC;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(reserve("U", rsv_fac, U.vals().capacity()));
+#endif
     U.reserve(A.nnz() * rsv_fac);
     hif_error_if(
         U.col_ind().status() == DATA_UNDEF || U.vals().status() == DATA_UNDEF,
@@ -207,6 +213,9 @@ inline CsType pivot_level_factorize(
   do {
     const size_type rsv_fac =
         HIF_RESERVE_FAC <= 0 ? std::ceil(opts.alpha_L) : HIF_RESERVE_FAC;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(reserve("L", rsv_fac, U.vals().capacity()));
+#endif
     L.reserve(A.nnz() * rsv_fac);
     hif_error_if(
         L.row_ind().status() == DATA_UNDEF || L.vals().status() == DATA_UNDEF,
@@ -614,6 +623,10 @@ inline CsType pivot_level_factorize(
     do {
       DefaultTimer timer2;
       timer2.start();
+#ifdef HIF_ALLOCATION_AUDIT
+      HIF_ALLOCATION_AUDIT(
+          split(L_nnz, U_nnz, L.vals().capacity(), U.vals().capacity()));
+#endif
       auto L_E = L.template split_crs<true>(m, L_start);
       L_B      = L.template split<false>(m, L_start);
       L.destroy();
@@ -710,6 +723,9 @@ inline CsType pivot_level_factorize(
 
   if (trace) trace->commit(m, p, q);
 
+#ifdef HIF_ALLOCATION_AUDIT
+  HIF_ALLOCATION_AUDIT(commit(m, S.nnz(), p, q));
+#endif
   // test H version
   const size_type nm = n - m;
   dense_type      S_D;
@@ -718,6 +734,9 @@ inline CsType pivot_level_factorize(
   if (post_flag < 0 ||
       (size_type)std::ceil(nm * nm * opts.rho) <= dense_thres1 ||
       nm <= dense_thres2 || !m) {
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(dense(nm));
+#endif
     if (trace) trace->budget(nm, S.nnz());
     S_D = dense_type::from_sparse(S);
     if (hif_verbose(INFO, opts))
@@ -739,6 +758,9 @@ inline CsType pivot_level_factorize(
     }
   }
 
+#ifdef HIF_ALLOCATION_AUDIT
+  HIF_ALLOCATION_AUDIT(extract());
+#endif
   ccs_type E, F;
 
   if (input_type::ROW_MAJOR) {

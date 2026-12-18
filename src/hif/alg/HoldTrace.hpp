@@ -189,6 +189,9 @@ struct HoldTrace {
     a.diagonal = c[0];
     a.inverse  = c[1];
     a.swaps    = swaps;
+#  ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(counts(a));
+#  endif
     hif_error_if(a.accepted + a.diagonal + a.inverse != a.eligible,
                  "unaccounted pivot candidates");
   }
@@ -238,6 +241,9 @@ struct HoldTrace {
     qr_start = Clock::now();
   }
   void finish(bool retry) {
+#  ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(finish(retry));
+#  endif
     attempts.back().retry = retry;
     attempts.back().seconds =
         std::chrono::duration<double>(Clock::now() - start).count();

@@ -31,7 +31,7 @@ Each square or cube follows axis permutations from one corner to its opposite. I
 
 The first record describes the mesh and stored row sizes. Each attempt reports pre-reset counts. In trace mode, both counts dual threshold exceedances, ties counts equal magnitudes, and empty counts acceptances without action on the selected side. Amplifying marked rejects count those for which removing the strongest marked term alone would reduce the magnitude of the sum with other terms fixed. This local calculation does not predict refactorization.
 
-Each group contains counts and one sampled candidate with both sides (reservoir seed 827). Keys are attempt, upper indicator (lower on ties), deciles of eligible position and accepted step and predecessor step (all divided by eligible size), candidate and predecessor structural counts, then candidate mark. Use incoming row counts and original row marks on the lower side, columns for upper. The mark totals concern the strongest predecessor. Abort at more than 32,768 keys. The checker recomputes reject-weighted differences of marked fractions within common strata. No support gives null. Sampling only affects examples. Counts use every qualifying event.
+Each group contains counts and one sampled candidate with both sides (reservoir seed 827). Keys are attempt, upper indicator (lower on ties), deciles of eligible position and accepted step and predecessor step (all divided by eligible size), candidate and predecessor structural counts, then candidate mark. Use incoming row counts and original row marks on the lower side, columns for upper. The mark totals concern the strongest predecessor. On key or arena exhaustion, stop detailed sampling, mark every contrast unavailable and keep all exact outcome counts. The limit is 32,768 keys and 64 MiB including 64 KiB reserved for metadata and buffered output. The checker recomputes reject-weighted differences of marked fractions within common strata. No support gives null. Sampling only affects examples. Counts use every qualifying event.
 
 The final record reports fill in slots, terminal size and rank, Linux peak RSS in bytes, and wall seconds. Total is setup plus one verified right-GMRES(30) solve, including instrumentation in trace mode, excluding assembly and serialization. The RHS is MT19937 seed 19 with signs from successive low bits. Require a zero flag and finite true relative residual at most 1e−8. The application count includes cycle corrections. Failures can leave partial files. Check exit status before comparing.
 
@@ -51,3 +51,62 @@ python3 research/inverse/transitions.py irregular.ids thin.ids irregular.stock t
 ```
 
 The checker requires Python 3.10 or newer. It validates the mesh metadata, attempt totals, fill, terminal statistics, solve and residual against stock, then joins each axis by original active ID. Each two-letter count goes from irregular to thin. A means accepted, D diagonal reject and I inverse reject. The groups come from the thin mesh. Shifted vertices moved along x, incident vertices are other vertices in marked simplices, and clean vertices are the rest. A mismatch means the row and column IDs in a candidate differ in either run. Each axis includes all eligible candidates exactly once. The two axis totals describe the same decisions.
+
+## Opt-in allocation checks
+
+Compile this single translation unit with `-DHIF_PREFIX_ADMISSION` to check memory
+before each general FP64 attempt, including AUTO retry and inherited pivoting.
+Use Linux with readable procfs and the unified cgroup hierarchy. Set the address
+limit externally and keep a separate pressure monitor. The compiled hooks apply
+only to this driver. Never mix translation units compiled with different hooks.
+The optional preflight calculator `screen.py DIM WIDTH PRIOR_STOCK...` reads a
+complete previous stage, with matching `.ledger` files for multilevel inputs.
+It does not launch jobs. Recheck each process separately. A successful screen
+cannot guarantee later fill or allocations will fit.
+
+Keep stdout as JSON Lines and redirect stderr to a separate file with suffix
+`.ledger`. For each phase the arrays list gives the name, number of arrays,
+elements per array, element bytes and page-rounded bytes **per array**. Vectors
+for preprocessing and Crout are conservative allowances. Slot counts at entry
+use the incoming matrix and compiled positive reserve multiplier. The input is
+already mapped. Entry accounts for the counterpart and both factors. Later
+checks use current virtual size plus outstanding requests. Growth adds the
+entire replacement, since the original mapping is still live. The resident
+screen treats all mapped pages as potentially resident. A failed check flushes
+the verdict and exits 75 immediately. Preserve the incomplete stream.
+
+For each attempt, `counts` precedes any reset. A discard has null commitment.
+Only a `commit` record establishes progress, including a possible actual zero.
+A refusal before retry has no new counts or commit. A dense refusal can follow
+a valid commit. Never fill absent values with zero. On detail exhaustion,
+`overflow` identifies the first omitted event. `omitted_total` includes that
+event and is process-wide. The trace has no partial groups, and `matched` and
+`difference` are both null. Observation times include bookkeeping.
+
+## Bounded fixture checks
+
+Use a free, isolated single-thread window and hold the study lock externally
+throughout both builds and tests. From the repository root in a fresh output
+directory use the following commands. The fixture flag enables synthetic
+inputs, full permutation exports, and fault injection for this test only.
+Omit it in a measurement build.
+
+```bash
+set -eu
+out=$(mktemp -d)
+src=$PWD/research/inverse
+flags=(-std=c++17 -O2 -DNDEBUG -Wall -Wextra -fopenmp -Isrc -DHIF_PREFIX_FIXTURES)
+g++ "${flags[@]}" "$src/prefix.cpp" -lopenblas -o "$out/plain"
+g++ "${flags[@]}" -DHIF_PREFIX_ADMISSION "$src/prefix.cpp" -lopenblas -o "$out/guarded"
+(cd "$out" && python3 -B "$src/fixtures.py" ./plain ./guarded > commands.jsonl)
+```
+
+The harness limits each child to 2 GiB and 30 seconds. It uses an 8 by 8
+nodal mesh and the 211-row retry block structure from `tests/test_holds.cpp`
+without a planned hold. It sets the effective cap exactly equal to demand at a
+selected pivot entry, tests size overflow without requesting the allocation,
+and forces a dense-pair refusal. Entry markers are emitted only on the path
+that proceeds to the counterpart or reserve. Compare guarded completion and
+both detail limits with the unguarded stock arithmetic, including every
+permutation, accepted and rejected counts, fill, terminal rank, applications
+and recomputed residual.

@@ -29,11 +29,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #ifndef _HIF_RESEARCH_MATCHEDPREFIX_HPP
 #define _HIF_RESEARCH_MATCHEDPREFIX_HPP
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <memory_resource>
 #include <random>
 #include <vector>
 
@@ -71,9 +74,27 @@ struct MatchedPrefix {
   };
   using Stratum = std::array<Group, 2>;  ///< accepted, inverse
   static constexpr std::size_t max_strata = 32768;
-  std::map<Key, Stratum>       strata;
-  std::size_t                  diagonal = 0, no_source = 0;
-  std::mt19937_64              rng{827};
+  // A monotonic arena with no upstream fallback. Leave room for the
+  // RNG, metadata and stdio. Stock does not allocate an arena.
+  static constexpr std::size_t        arena_bytes = (64u << 20) - (64u << 10);
+  std::size_t                         limit, bytes, missed = 0;
+  const char*                         reason = nullptr;
+  std::unique_ptr<std::byte[]>        storage;
+  std::pmr::monotonic_buffer_resource arena;
+  std::pmr::map<Key, Stratum>         strata;
+
+  /// \brief Bound sampled groups separately from the decision counters.
+  /// \param[in] keys maximum distinct strata
+  /// \param[in] budget byte limit on the map arena
+  explicit MatchedPrefix(std::size_t keys   = max_strata,
+                         std::size_t budget = arena_bytes)
+      : limit(std::min(keys, max_strata)),
+        bytes(std::min(budget, arena_bytes)),
+        storage(bytes ? new std::byte[bytes] : nullptr),
+        arena(storage.get(), bytes, std::pmr::null_memory_resource()),
+        strata(&arena) {}
+  std::size_t     diagonal = 0, no_source = 0;
+  std::mt19937_64 rng{827};
 
   /// \brief Consume one event. Use separate assembly maps for equations and
   /// unknowns.
@@ -83,6 +104,10 @@ struct MatchedPrefix {
   /// \param[in] cols original active unknown marks
   void add(const InverseEvent& e, std::size_t eligible, const Mask& rows,
            const Mask& cols) {
+    if (reason) {
+      ++missed;
+      return;
+    }
     using Decision = InverseEvent::Decision;
     hif_error_if(e.position >= eligible, "invalid candidate position");
     if (e.decision == Decision::diagonal) {
@@ -119,9 +144,19 @@ struct MatchedPrefix {
             marked(c)};
     auto it = strata.lower_bound(key);
     if (it == strata.end() || it->first != key) {
-      hif_error_if(strata.size() >= max_strata,
-                   "prefix stratum limit exceeded");
-      it = strata.emplace_hint(it, key, Stratum{});
+      if (strata.size() >= limit) {
+        reason = "keys";
+      } else {
+        try {
+          it = strata.emplace_hint(it, key, Stratum{});
+        } catch (const std::bad_alloc&) {
+          reason = "bytes";
+        }
+      }
+      if (reason) {
+        ++missed;
+        return;
+      }
     }
     auto& group = it->second[rejected];
     group.marked += marked(j);
@@ -135,6 +170,7 @@ struct MatchedPrefix {
   /// \param[out] matched number of supported inverse rejects
   /// \return difference in marked source fractions
   double difference(std::size_t attempt, std::size_t& matched) const {
+    hif_error_if(reason, "incomplete matched prefix");
     matched               = 0;
     double difference_sum = 0;
     for (const auto& item : strata) {

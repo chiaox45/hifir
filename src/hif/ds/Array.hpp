@@ -356,6 +356,9 @@ class Array {
       return;
     }
     const size_type cap  = _size ? 1.2 * n : n;  // 20% more
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(growth(_cap, cap, sizeof(value_type)));
+#endif
     pointer         data = new (std::nothrow) value_type[cap];
     hif_assert(data, "memory allocation failed");
     if (!data) {
@@ -382,6 +385,9 @@ class Array {
   inline void reserve(const size_type n) {
     hif_assert(_status != DATA_WRAP, "cannot call reserve for external data");
     if (_cap >= n) return;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(growth(_cap, n, sizeof(value_type)));
+#endif
     pointer data = new (std::nothrow) value_type[n];
     hif_assert(data, "memory allocation failed");
     if (!data) {

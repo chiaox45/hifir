@@ -20,7 +20,11 @@ def read(path, mode):
     with open(path, encoding="utf-8") as rows:
         header = json.loads(next(rows))
         require(header["mode"] == mode, "wrong mode")
-        require(header["n"] == header["width"] ** header["dim"], "dimension")
+        if header["shape"] == "retry-blocks":
+            require((header["dim"], header["width"], header["n"]) == (0, 0, 211),
+                    "retry fixture")
+        else:
+            require(header["n"] == header["width"] ** header["dim"], "dimension")
         result = None
         for line in rows:
             row = json.loads(line)
@@ -62,6 +66,12 @@ def read(path, mode):
 
 
 def contrast(attempt, groups):
+    if not attempt.get("detail_complete", True):
+        require(not groups and attempt["matched"] is None and
+                attempt["difference"] is None and attempt["omitted_total"] > 0,
+                "partial match reported")
+        return dict(attempt=attempt["attempt"], matched=None, difference=None,
+                    detail_complete=False, omitted_total=attempt["omitted_total"])
     support = positive = negative = shared = 0
     expected = Fraction()
     observed = 0
