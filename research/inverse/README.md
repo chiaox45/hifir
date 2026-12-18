@@ -36,3 +36,18 @@ Each group contains counts and one sampled candidate with both sides (reservoir 
 The final record reports fill in slots, terminal size and rank, Linux peak RSS in bytes, and wall seconds. Total is setup plus one verified right-GMRES(30) solve, including instrumentation in trace mode, excluding assembly and serialization. The RHS is MT19937 seed 19 with signs from successive low bits. Require a zero flag and finite true relative residual at most 1e−8. The application count includes cycle corrections. Failures can leave partial files. Check exit status before comparing.
 
 The legacy strip has its own assembly-only identity check. Build `grid` as in [holds](../holds/README.md) and run `./grid check-strip 8`. This verifies both the two active masks and P1 equals FD after row scaling by half the sum of adjacent horizontal spacings.
+
+## Original ID transitions on small meshes
+
+Use `ids` in place of `trace` to export every actual decision from one fully committed attempt (at most 4,096 active vertices). The driver checks the accepted sequence against both stored permutations. Serialization is inside setup in this mode. Do not compare these times. With stock records saved separately for the same options, the following is a small example inside the bounded shell above.
+
+```sh
+for shape in irregular thin
+do
+  ./prefix 2 8 35 "$shape" stock 8 > "$shape.stock"
+  ./prefix 2 8 35 "$shape" ids 8 > "$shape.ids"
+done
+python3 research/inverse/transitions.py irregular.ids thin.ids irregular.stock thin.stock
+```
+
+The checker requires Python 3.10 or newer. It validates the mesh metadata, attempt totals, fill, terminal statistics, solve and residual against stock, then joins each axis by original active ID. Each two-letter count goes from irregular to thin. A means accepted, D diagonal reject and I inverse reject. The groups come from the thin mesh. Shifted vertices moved along x, incident vertices are other vertices in marked simplices, and clean vertices are the rest. A mismatch means the row and column IDs in a candidate differ in either run. Each axis includes all eligible candidates exactly once. The two axis totals describe the same decisions.

@@ -342,6 +342,18 @@ TEST(Holds, Nodal) {
                 std::size_t(w + 1) * (w + 1) * (d == 2 ? 2 : 6 * (w + 1)));
       EXPECT_EQ(mesh.marked.size(), std::size_t(n));
       EXPECT_EQ(mesh.thin_cells > 0, variant == Shape::thin);
+      ASSERT_EQ(mesh.shifted.size(), std::size_t(n));
+      // The eligible centers are at x=2 and y (and z) in {2,8}.
+      for (int i = 0; i < n; ++i) {
+        const bool moved = variant == Shape::thin && i % w == 1 &&
+                           (i / w % w == 1 || i / w % w == 7) &&
+                           (d == 2 || i / (w * w) == 1 || i / (w * w) == 7);
+        EXPECT_EQ(mesh.shifted[i], moved);
+        if (moved) {
+          EXPECT_TRUE(mesh.marked[i]);
+          EXPECT_TRUE(mesh.marked[i + 1]);
+        }
+      }
       EXPECT_EQ(std::count(mesh.marked.begin(), mesh.marked.end(), 1) > 0,
                 variant == Shape::thin);
       if (variant == Shape::regular)

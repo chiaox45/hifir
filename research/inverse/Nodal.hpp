@@ -51,7 +51,7 @@ struct Nodal {
   std::vector<std::ptrdiff_t> ptr{0};
   std::vector<int>            col;
   std::vector<double>         val;
-  MatchedPrefix::Mask         marked;
+  MatchedPrefix::Mask         marked, shifted;
   std::size_t                 cells = 0, thin_cells = 0;
   double min_quality = std::numeric_limits<double>::infinity(), volume = 0;
 
@@ -78,6 +78,7 @@ struct Nodal {
     std::vector<Point> coords(side * side * (d == 2 ? 1 : side));
     std::vector<int>   ids(coords.size(), -1);
     marked.resize(n);
+    shifted.resize(n);
     for (int z = 0; z < (d == 2 ? 1 : side); ++z)
       for (int y = 0; y < side; ++y)
         for (int x = 0; x < side; ++x) {
@@ -97,8 +98,10 @@ struct Nodal {
           if (radius > 1) {
             for (int k = 0; k < d; ++k)
               p[k] += .07 * (double(gen()) / 4294967296. - .5);
-          } else if (!radius && x < w && shape == Shape::thin)
+          } else if (!radius && x < w && shape == Shape::thin) {
             p[0] += .98;
+            shifted[ids[node]] = 1;
+          }
         }
     // Only offsets in {-1,0,1}^d can be incident. Keep one double per
     // possible neighbor, independent of tetrahedron multiplicity.

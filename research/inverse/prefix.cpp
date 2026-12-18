@@ -104,15 +104,17 @@ void print_side(const Event::Side& s) {
 
 /// \brief Run one bounded diagnostic, printing JSON Lines.
 int main(int argc, char** argv) {
-  hif_error_if(argc != 7,
-               "prefix dimension width seed regular|irregular|thin trace|stock "
-               "matrix_MiB");
+  hif_error_if(
+      argc != 7,
+      "prefix dimension width seed regular|irregular|thin trace|stock|ids "
+      "matrix_MiB");
   int d = std::stoi(argv[1]), w = std::stoi(argv[2]), seed = std::stoi(argv[3]),
       mb            = std::stoi(argv[6]);
   std::string shape = argv[4], mode = argv[5];
   hif_error_if(
       (shape != "regular" && shape != "irregular" && shape != "thin") ||
-          (mode != "trace" && mode != "stock") || seed < 0 || mb < 1 ||
+          (mode != "trace" && mode != "stock" && mode != "ids") ||
+          (mode == "ids" && w > (d == 2 ? 64 : 16)) || seed < 0 || mb < 1 ||
           mb > 512,
       "invalid diagnostic options");
   struct rlimit limit{};
@@ -145,10 +147,26 @@ int main(int argc, char** argv) {
   t.dense_bytes = size_t(mb) << 20;
   hif::research::MatchedPrefix match;
   std::vector<Counts>          counts;
-  if (mode == "trace")
+  std::vector<Event::Pair>     accepted;
+  if (mode != "stock")
     t.observe = [&](const Event& e) {
       if (counts.size() <= e.attempt) counts.resize(e.attempt + 1);
       counts[e.attempt].add(e, mesh);
+      if (mode == "ids") {
+        hif_error_if(e.attempt != 0, "ID export requires a single attempt");
+        const auto& pair = e.candidate;
+        if (e.decision == Event::Decision::accepted) accepted.push_back(pair);
+        const char decision = e.decision == Event::Decision::accepted  ? 'A'
+                              : e.decision == Event::Decision::inverse ? 'I'
+                                                                       : 'D';
+        std::printf(
+            R"({"position":%zu,"step":%zu,"row":%zu,"col":%zu,"decision":"%c","row_shifted":%d,"col_shifted":%d,"row_marked":%d,"col_marked":%d})"
+            "\n",
+            e.position, pair.step, pair.row, pair.col, decision,
+            mesh.shifted.at(pair.row), mesh.shifted.at(pair.col),
+            mesh.marked.at(pair.row), mesh.marked.at(pair.col));
+        return;
+      }
       match.add(e, t.attempts.at(e.attempt).eligible, mesh.marked, mesh.marked);
     };
   Meter meter;
@@ -159,6 +177,18 @@ int main(int argc, char** argv) {
   meter.factor.factorize(A, opts, 0, &t);
   const auto setup =
       std::chrono::duration<double>(Clock::now() - start).count();
+  if (mode == "ids") {
+    hif_error_if(t.attempts.size() != 1 || accepted.empty() ||
+                     t.attempts.front().committed != accepted.size(),
+                 "ID export requires one committed prefix");
+    const auto& level = meter.factor.prec(0);
+    for (size_t k = 0; k < accepted.size(); ++k) {
+      hif_error_if(accepted[k].step != k ||
+                       accepted[k].row != size_t(level.p[k]) ||
+                       accepted[k].col != size_t(level.q[k]),
+                   "inconsistent accepted ID");
+    }
+  }
   counts.resize(t.attempts.size());
   for (size_t i = 0; i < t.attempts.size(); ++i) {
     const auto& a = t.attempts[i];
@@ -172,7 +202,7 @@ int main(int argc, char** argv) {
         i, a.level, a.pivot, a.retry, a.incoming, a.planned, a.preprocessed,
         a.eligible, a.accepted, a.diagonal, a.inverse, a.committed, a.swaps,
         a.seconds, a.schur);
-    if (t.observe) {
+    if (mode == "trace") {
       std::printf(
           R"(,"both":%zu,"ties":%zu,"empty":%zu,"amplifying_marked":%zu)",
           c.both, c.ties, c.empty, c.amplifying_marked);
