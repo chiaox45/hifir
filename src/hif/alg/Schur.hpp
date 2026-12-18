@@ -268,7 +268,8 @@ inline void compute_Schur_simple(const ScaleArray &s, const CrsType &A,
 
   // step 2, fill in the indices
 #ifdef HIF_ALLOCATION_AUDIT
-  HIF_ALLOCATION_AUDIT(schur(row_start[N]));
+  HIF_ALLOCATION_AUDIT(
+      schur(row_start[N], N, BOOST_PRECISION ? sizeof(boost_value_type) : 0));
 #endif
   SC.reserve(row_start[N]);
   auto &col_ind = SC.col_ind();
@@ -668,7 +669,7 @@ inline CrsType compute_Schur_simple(const ScaleArray &s, const CrsType &A,
       for (size_type i(0); i < N; ++i) row_start[i + 1] += row_start[i];
       if (row_start[N]) {
 #ifdef HIF_ALLOCATION_AUDIT
-        HIF_ALLOCATION_AUDIT(schur(row_start[N]));
+        HIF_ALLOCATION_AUDIT(schur(row_start[N], N, 0));
 #endif
         SC.reserve(row_start[N]);
         SC.col_ind().resize(row_start[N]);

@@ -199,6 +199,9 @@ struct HoldTrace {
   template <class Perm>
   void commit(std::size_t m, const Perm& p, const Perm& q) {
     auto& a      = attempts.back();
+#  ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(maps(m, row_ids.size(), col_ids.size()));
+#  endif
     a.committed  = m;
     auto advance = [&](IDs& ids, const Perm& perm,
                        const std::vector<bool>& held) {

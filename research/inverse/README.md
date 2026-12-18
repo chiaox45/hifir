@@ -85,14 +85,19 @@ event and is process-wide. The trace has no partial groups, and `matched` and
 
 ## Bounded fixture checks
 
+Set `EXPECTED_HOST` to the approved hostname. Verify the host before each build.
 Use a free, isolated single-thread window and hold the study lock externally
 throughout both builds and tests. From the repository root in a fresh output
 directory use the following commands. The fixture flag enables synthetic
 inputs, full permutation exports, and fault injection for this test only.
-Omit it in a measurement build.
+Omit it in a measurement build. Set `EXPECTED_HOST` to the approved hostname
+before launch. The harness checks and records it before each child process.
 
 ```bash
 set -eu
+: "${EXPECTED_HOST:?set approved hostname}"
+export EXPECTED_HOST
+test "$(hostname)" = "$EXPECTED_HOST"
 out=$(mktemp -d)
 src=$PWD/research/inverse
 flags=(-std=c++17 -O2 -DNDEBUG -Wall -Wextra -fopenmp -Isrc -DHIF_PREFIX_FIXTURES)
@@ -110,3 +115,22 @@ that proceeds to the counterpart or reserve. Compare guarded completion and
 both detail limits with the unguarded stock arithmetic, including every
 permutation, accepted and rejected counts, fill, terminal rank, applications
 and recomputed residual.
+
+The fixture harness also checks a synthetic 881-row matrix. The first 300
+rows form weak-diagonal pairs. A 180-row star with center first creates fill
+on retry and the remaining 401 rows are weak isolated diagonals. Standard
+reserve and drop settings apply. Each growth row charges the entire replacement
+against current virtual size. The old mapping is already included. The separate
+`overlap_bytes` field is the payload of both buffers before page rounding.
+U and L capacities refer to the value arrays, refreshed on installation.
+
+The Schur check accounts for promoted scratch before numeric reserve. A
+separate check precedes both survivor maps even when reset skips Schur.
+At dense entry the estimate includes the matrix, backup, QR vectors, workspace
+and conservative E and F bounds. Extraction still charges the pending backup
+and workspace. The backup is checked again before the move and copy, then the
+workspace query retains a 256 MiB minimum. Exact-boundary tests set the
+effective cap only at the selected phase and attempt. They keep the hard
+limit fixed. The fixture build exports pivot values and solution vectors to
+the ledger for comparison with an unguarded build. These checks cover the
+listed arrays and allowances, without claiming process-wide allocation tracing.

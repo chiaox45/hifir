@@ -197,7 +197,7 @@ inline CsType pivot_level_factorize(
     const size_type rsv_fac =
         HIF_RESERVE_FAC <= 0 ? std::ceil(opts.alpha_U) : HIF_RESERVE_FAC;
 #ifdef HIF_ALLOCATION_AUDIT
-    HIF_ALLOCATION_AUDIT(reserve("U", rsv_fac, U.vals().capacity()));
+    HIF_ALLOCATION_AUDIT(reserve("U", rsv_fac, U.vals().capacity(), &U.vals()));
 #endif
     U.reserve(A.nnz() * rsv_fac);
     hif_error_if(
@@ -214,7 +214,7 @@ inline CsType pivot_level_factorize(
     const size_type rsv_fac =
         HIF_RESERVE_FAC <= 0 ? std::ceil(opts.alpha_L) : HIF_RESERVE_FAC;
 #ifdef HIF_ALLOCATION_AUDIT
-    HIF_ALLOCATION_AUDIT(reserve("L", rsv_fac, U.vals().capacity()));
+    HIF_ALLOCATION_AUDIT(reserve("L", rsv_fac, U.vals().capacity(), &L.vals()));
 #endif
     L.reserve(A.nnz() * rsv_fac);
     hif_error_if(
@@ -759,7 +759,7 @@ inline CsType pivot_level_factorize(
   }
 
 #ifdef HIF_ALLOCATION_AUDIT
-  HIF_ALLOCATION_AUDIT(extract());
+  HIF_ALLOCATION_AUDIT(extract(S_D.nrows()));
 #endif
   ccs_type E, F;
 
@@ -790,6 +790,9 @@ inline CsType pivot_level_factorize(
   // if dense is not empty, then push it back
   if (!S_D.empty()) {
     auto& last_level = precs.back().dense_solver;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(backup(S_D.nrows()));
+#endif
     last_level.set_matrix(std::move(S_D));
     if (trace) trace->enter(last_level.mat().nrows());
     last_level.factorize(opts);

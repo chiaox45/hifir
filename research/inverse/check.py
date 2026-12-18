@@ -20,7 +20,10 @@ def read(path, mode):
     with open(path, encoding="utf-8") as rows:
         header = json.loads(next(rows))
         require(header["mode"] == mode, "wrong mode")
-        if header["shape"] == "retry-blocks":
+        if header["shape"] == "pivot-star":
+            require((header["dim"], header["width"], header["n"]) == (0, 0, 881),
+                    "growth fixture")
+        elif header["shape"] == "retry-blocks":
             require((header["dim"], header["width"], header["n"]) == (0, 0, 211),
                     "retry fixture")
         else:

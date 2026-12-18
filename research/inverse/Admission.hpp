@@ -147,9 +147,13 @@ struct Request {
 struct Audit {
   size_t level = 0, attempt = 0, n = 0, z = 0, expected = 0, workspace_rows = 0;
   size_t input_capacity = 0, upper = 0, lower = 0, dense_limit = 0, stage = 0,
-         old_capacity = 0;
+         old_capacity = 0, overlap = 0;
   bool pivot = false, retry = false, discarded = false, committed = false;
-  const char* fixture = "";
+  // Track the two value arrays by object identity across reallocations.
+  const void *u_values = nullptr, *l_values = nullptr;
+  const char* fixture      = "";
+  const char* deny_phase   = "";
+  size_t      deny_attempt = invalid;
   bool        forced(const char* name) const {
 #  ifdef HIF_PREFIX_FIXTURES
     return !std::strcmp(name, fixture);
@@ -170,9 +174,9 @@ struct Audit {
                              : 0;
     std::fprintf(
         stderr,
-        R"({"phase":"%s","level":%zu,"attempt":%zu,"retry":%d,"pivot":%d,"n":%zu,"z":%zu,"input_capacity":%zu,"U_capacity":%zu,"L_capacity":%zu,"old_capacity":%zu,"dense_limit":%zu,"arrays":[)",
+        R"({"phase":"%s","level":%zu,"attempt":%zu,"retry":%d,"pivot":%d,"n":%zu,"z":%zu,"input_capacity":%zu,"U_capacity":%zu,"L_capacity":%zu,"old_capacity":%zu,"overlap_bytes":%zu,"dense_limit":%zu,"arrays":[)",
         phase, level, attempt, retry, pivot, n, z, input_capacity, upper, lower,
-        old_capacity, dense_limit);
+        old_capacity, overlap, dense_limit);
     Request request;
     fill(request);
     // Account conservatively for every mapped page still to be touched.
@@ -182,6 +186,10 @@ struct Audit {
         ((retry && forced("retry")) ||
          (level > 1 && pivot && !retry && forced("inherit"))))
       cap = std::min(cap, need);
+#  ifdef HIF_PREFIX_FIXTURES
+    if (attempt == deny_attempt && !std::strcmp(phase, deny_phase))
+      cap = std::min(cap, need);
+#  endif
     const auto  resident = level ? need : std::max(need, cap);
     const char* verdict  = failure ? failure
                            : (!cap || free == invalid || v == invalid ||
@@ -263,7 +271,8 @@ struct Audit {
                  name, attempt);
     flush();
   }
-  void reserve(const char* side, size_t factor, size_t live_upper) {
+  void reserve(const char* side, size_t factor, size_t live_upper,
+               const void* values) {
     upper = live_upper;
     check(side, [&](Request& r) {
       r.sparse(side, mul(z, factor), 1, pivot);
@@ -274,18 +283,29 @@ struct Audit {
       scratch(r);
     });
     entered(side);
-    (*side == 'U' ? upper : lower) = mul(z, factor);
+    (*side == 'U' ? u_values : l_values) = values;
   }
-  void growth(size_t old, size_t replacement, size_t width) {
+  void installed(const void* array, size_t capacity) {
+    if (array == u_values) upper = capacity;
+    if (array == l_values) lower = capacity;
+  }
+  void growth(const void* array, size_t old, size_t replacement, size_t width) {
     if (!old || !level) return;
-    old_capacity = old;
+    old_capacity      = old;
+    overlap           = mul(add(old, replacement), width);
+    const char* phase = array == u_values   ? "grow_U"
+                        : array == l_values ? "grow_L"
+                                            : "growth";
+    // VmSize includes the entire old allocation up to the copy.
     check(
-        "growth",
+        phase,
         [&](Request& r) { r.arrays("replacement", 1, replacement, width); },
-        replacement <= old ? "overflow" : nullptr);
-    old_capacity = 0;
+        replacement <= old || overlap == invalid ? "overflow" : nullptr);
+    if (array == u_values || array == l_values) entered(phase);
+    old_capacity = overlap = 0;
   }
   void split(size_t l, size_t u, size_t lc, size_t uc) {
+    if (lower != lc || upper != uc) std::_Exit(76);
     lower = lc;
     upper = uc;
     check("split", [&](Request& r) {
@@ -294,31 +314,69 @@ struct Audit {
       r.arrays("split_offsets", 12, n + 1, 8);
     });
   }
-  void schur(size_t slots) {
+  void schur(size_t slots, size_t rows, size_t promoted_width) {
     lower = upper = 0;
-    check("schur", [&](Request& r) { r.sparse("numeric", slots); });
-  }
-  void extract() {
-    check("extract", [&](Request& r) {
-      r.sparse("EF", z);
-      r.arrays("offsets", 4, n + 1, 8);
+    u_values = l_values = nullptr;
+    check("schur", [&](Request& r) {
+      r.sparse("numeric", slots);
+      if (promoted_width) r.arrays("accumulator", 1, rows, promoted_width);
     });
+    entered("schur");
+  }
+  void maps(size_t m, size_t rows, size_t cols) {
+    // Also reached on reset, when there is no Schur assembly.
+    check(
+        "maps",
+        [&](Request& r) {
+          r.arrays("survivors", 2, m <= n ? n - m : invalid, sizeof(size_t));
+        },
+        rows != n || cols != n || m > n ? "lineage" : nullptr);
+    entered("maps");
+  }
+  void extraction(Request& r) const {
+    // Separate bounds because each side rounds its buffers independently.
+    r.sparse("E", z);
+    r.sparse("F", z);
+    r.arrays("offsets", 4, n + 1, 8);
+  }
+  static void pending_qr(Request& r, size_t s) {
+    r.arrays("backup", 1, mul(s, s), 8);
+    r.arrays("lapack", 1, 256 * MiB, 1);
+    r.arrays("qr_vectors", 4, s, 8);
   }
   void dense(size_t s) {
     auto pair = mul(mul(s, s), 16);
     check(
         "dense",
         [&](Request& r) {
-          r.arrays("QR", 2, mul(s, s), 8);
-          r.arrays("lapack", 1, 256 * MiB, 1);
-          r.arrays("qr_vectors", 4, s, 8);
+          r.arrays("dense", 1, mul(s, s), 8);
+          pending_qr(r, s);
+          extraction(r);
         },
         pair > dense_limit ? "dense_limit" : nullptr);
+    entered("dense");
+  }
+  void extract(size_t s) {
+    check("extract", [&](Request& r) {
+      extraction(r);
+      if (s) pending_qr(r, s);
+    });
+    entered("extract");
+  }
+  void backup(size_t s) {
+    check("backup", [&](Request& r) { pending_qr(r, s); });
+    entered("backup");
   }
   void workspace(double work) {
     check("geqp3", [&](Request& r) {
-      r.arrays("work", 1,
-               work >= 0 && work <= 32 * MiB ? size_t(work) : invalid, 8);
+      // Keep the 256 MiB allowance through the query. The exact request
+      // consumes part of the allowance rather than replacing it.
+      if (!(work > 0 && work <= 32 * MiB && work == std::floor(work))) {
+        r.arrays("work", 1, invalid, 8);
+        return;
+      }
+      r.arrays("work", 1, size_t(work), 8);
+      r.arrays("lapack_remaining", 1, 32 * MiB - size_t(work), 8);
     });
   }
   void solve(size_t rows) {
@@ -343,7 +401,9 @@ struct Audit {
       std::_Exit(76);
   }
   void finish(bool retrying) {
-    discarded = retrying;
+    u_values = l_values = nullptr;
+    lower = upper = 0;
+    discarded     = retrying;
     if (retrying) {
       std::fprintf(
           stderr,

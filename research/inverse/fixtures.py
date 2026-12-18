@@ -40,11 +40,18 @@ def limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def execute(name, binary, mode, case="", code=0):
+def execute(name, binary, mode, case="", code=0, boundary=None):
     args = [binary, "2", "8", "35", "thin", mode, "8"]
-    if case:
+    if boundary:
+        args.extend([case, boundary[0], str(boundary[1])])
+    elif case:
         args.append(case)
-    require(free_bytes() > CAP + 8 * GIB, "insufficient prelaunch headroom")
+    host = os.uname().nodename
+    require(host == os.environ["EXPECTED_HOST"], "wrong fixture host")
+    headroom = free_bytes()
+    print(json.dumps(dict(before=name, host=host, utc=time.time(), headroom=headroom,
+                          cpus=sorted(os.sched_getaffinity(0)))), flush=True)
+    require(headroom > CAP + 8 * GIB, "insufficient prelaunch headroom")
     start = time.monotonic()
     with open(name + ".jsonl", "xb") as out, open(name + ".ledger", "xb") as err:
         with subprocess.Popen(args, stdout=out, stderr=err, preexec_fn=limits) as child:
@@ -75,6 +82,10 @@ def execute(name, binary, mode, case="", code=0):
             require(rounded == (length * width + PAGE - 1) // PAGE * PAGE, "round")
             total += copies * rounded
         require(total == record["increment"], "sum")
+        if record["old_capacity"]:
+            _, _, size, width, _ = record["arrays"][0]
+            require(record["overlap_bytes"] == (record["old_capacity"] + size) * width,
+                    "old plus replacement")
         demand = total + record["vm"] + record["slack"]
         if record["verdict"] == "allow":
             require(demand < record["cap"] <= CAP, "address")
@@ -91,13 +102,15 @@ def select(ledger, event):
 
 
 def parity(base, plain, guarded):
-    synthetic = base == "auto"
-    case = "auto" if synthetic else ""
+    synthetic = base in ("auto", "star")
+    case = base if synthetic else ""
     fields = ("fill", "s", "rank", "calls", "it", "flag", "residual")
     for label, binary, mode, suffix in (
             ("plain", plain, "stock", case), ("stock", guarded, "stock", case),
             ("full", guarded, "trace", case), ("keys", guarded, "trace", case + "-keys" if case else "keys"),
             ("bytes", guarded, "trace", case + "-bytes" if case else "bytes")):
+        if base == "star" and label not in ("plain", "stock"):
+            continue
         name = base + "-" + label
         ledger = execute(name, binary, mode, suffix)
         _, attempts, groups, result = read(name + ".jsonl", mode)
@@ -106,11 +119,16 @@ def parity(base, plain, guarded):
                                     "inverse", "committed", "swaps")} for r in attempts]
         perms = select(ledger, "permutations")
         require(len(perms) == sum(not a["retry"] for a in attempts), "permutations")
-        comparison = (core, perms, [result[k] for k in fields])
+        solution, = select(ledger, "solution")
+        require(len(solution["x"]) == core[0]["incoming"] and
+                [len(p["pivots"]) for p in perms] ==
+                [a["committed"] for a in core if not a["retry"]], "solution and pivots")
+        comparison = (core, perms, solution, [result[k] for k in fields])
         if label == "plain":
             reference = comparison
             continue
         require(comparison == reference, "stock parity " + name)
+        check_allocations(ledger, base)
         counts = select(ledger, "counts")
         require(len(counts) == len(core), "count records")
         for a, b in zip(core, counts):
@@ -153,7 +171,7 @@ def refusal(binary, case, reason):
                 "boundary must refuse equality")
         k = 1 if case == "retry" else 2
         require(denied["attempt"] == k and denied["retry"] == (k == 1), "origin")
-        require([r["entered"] for r in ledger if "entered" in r] ==
+        require([r["entered"] for r in ledger if r.get("entered") in ("counterpart", "U", "L")] ==
                 ["counterpart", "U", "L"] * k, "entered a denied allocation")
         require(len(select(ledger, "counts")) == k, "missing pre-reset counts")
         require(len(select(ledger, "commit")) == k - 1, "invented commit")
@@ -168,6 +186,80 @@ def refusal(binary, case, reason):
                 "lost actual zero before QR")
 
 
+def check_allocations(log, family):
+    phases = [r for r in log if "phase" in r]
+
+    def by_phase(name):
+        return [r for r in phases if r["phase"] == name]
+
+    commits = select(log, "commit")
+    require(len(by_phase("maps")) == len(commits), "map checks")
+    for row, commit in zip(by_phase("maps"), commits):
+        require(row["arrays"][0][:4] == ["survivors", 2, commit["remaining"], 8]
+                and row["attempt"] == commit["attempt"], "replacement IDs")
+    for r in by_phase("schur"):
+        c, = [c for c in commits if c["attempt"] == r["attempt"]]
+        require(r["arrays"][-1][:4] == ["accumulator", 1, c["remaining"], 16],
+                "promoted accumulator")
+    for phase in ("dense", "extract", "backup"):
+        row, = [r for r in by_phase(phase) if r["attempt"] == commits[-1]["attempt"]]
+        arrays = {label: (c, n, w) for label, c, n, w, _ in row["arrays"]}
+        require(arrays["backup"] == (1, commits[-1]["remaining"]**2, 8) and
+                arrays["lapack"] == (1, 256*2**20, 1), "pending QR")
+    work, = by_phase("geqp3")
+    require(work["increment"] >= 256*2**20, "workspace floor")
+    if family == "star":
+        for side in "UL":
+            # The discarded ordinary attempt may also run out of reserved slots.
+            # Reconstruct the capacity chain separately for each new factor.
+            capacities = {}
+            for row in by_phase("grow_" + side):
+                attempt = row["attempt"]
+                old = capacities.get(attempt, row["z"] * 5)
+                new = row["arrays"][0][2]
+                require(row[side + "_capacity"] == row["old_capacity"] == old < new
+                        and row["arrays"][0][3] == 8, "growth capacity")
+                capacities[attempt] = new
+            split, = by_phase("split")
+            require(split["pivot"] and split["attempt"] == 1 and 1 in capacities and
+                    split[side + "_capacity"] == capacities[1], "pivot growth")
+
+
+def boundary(binary, case, phase, attempt):
+    """Inject equality before the guarded operation, keeping RLIMIT_AS fixed."""
+    name = f"deny-{case}-{phase}-{attempt}"
+    rows = execute(name, binary, "stock", case, 75, (phase, attempt))
+    r = rows[-1]
+    require((r["phase"], r["attempt"], r["verdict"]) == (phase, attempt, "address"),
+            "wrong boundary")
+    require(r["vm"] + r["slack"] + r["increment"] == r["cap"] < CAP, "equality")
+    require(not any(x.get("entered") == phase and x["attempt"] == attempt
+                    for x in rows), "entered denied operation")
+    require(len(Path(name + ".jsonl").read_text().splitlines()) == 1, "unexpected solve")
+    costs = {}
+    for key, count, _, _, rounded in r["arrays"]:
+        costs[key] = costs.get(key, 0) + count * rounded
+    if phase == "schur":
+        require(costs["numeric"] == 8192 and costs["accumulator"] == 4096 and
+                r["increment"] == 12288, "Schur counterexample")
+    elif phase == "maps":
+        require(costs["survivors"] == 2*PAGE and
+                all(c["attempt"] < attempt for c in select(rows, "commit")), "early commit")
+        if attempt == 2:
+            require(not any(x.get("phase") == "schur" and x["attempt"] == 2
+                            for x in rows), "expected reset without Schur")
+    elif phase in ("dense", "extract", "backup"):
+        require(costs["lapack"] == 256*2**20 and costs["backup"] > 0, "backup")
+        if phase != "backup":
+            dense = sum(costs.get(k, 0) for k in ("dense", "backup", "lapack", "qr_vectors"))
+            extraction = sum(costs[k] for k in ("E", "F", "offsets"))
+            require(max(dense, extraction) < r["increment"] == dense + extraction,
+                    "separate forecasts must fit")
+    else:
+        require(phase in ("grow_U", "grow_L") and r["pivot"] and
+                r["old_capacity"] == 5 * r["z"] < r["arrays"][0][2], "sparse replacement")
+
+
 if __name__ == "__main__":
     plain, guarded = map(os.path.abspath, sys.argv[1:])
     os.environ.update(OMP_NUM_THREADS="1", OMP_THREAD_LIMIT="1",
@@ -175,6 +267,14 @@ if __name__ == "__main__":
     for case, reason in (("overflow", "overflow"), ("retry", "address"),
                          ("inherit", "address"), ("dense", "dense_limit")):
         refusal(guarded, case, reason)
-    for case in ("thin", "auto"):
+    for case in ("thin", "auto", "star"):
         parity(case, plain, guarded)
+    for case, schur, terminal in (("thin", 0, 0), ("auto", 1, 2)):
+        for phase in ("schur", "maps"):
+            boundary(guarded, case, phase, schur)
+        for phase in ("dense", "extract", "backup"):
+            boundary(guarded, case, phase, terminal)
+    boundary(guarded, "auto", "maps", 2)
+    for phase in ("grow_U", "grow_L"):
+        boundary(guarded, "star", phase, 1)
     print(json.dumps({"status": "PASS"}))

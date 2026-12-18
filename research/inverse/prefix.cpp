@@ -113,6 +113,14 @@ int main(int argc, char** argv) {
   std::string fixture;
 #ifdef HIF_PREFIX_FIXTURES
   if (argc == 8) fixture = argv[--argc];
+#  ifdef HIF_PREFIX_ADMISSION
+  if (argc == 10) {
+    prefix_audit::audit.deny_attempt = std::stoul(argv[9]);
+    prefix_audit::audit.deny_phase   = argv[8];
+    fixture                          = argv[7];
+    argc                             = 7;
+  }
+#  endif
 #endif
   hif_error_if(
       argc != 7,
@@ -131,13 +139,16 @@ int main(int argc, char** argv) {
   struct rlimit limit{};
   hif_error_if(getrlimit(RLIMIT_AS, &limit) || limit.rlim_cur > (12ULL << 30),
                "set address limit <=12 GiB");
-  const bool synthetic = fixture == "auto" || fixture == "retry" ||
+  const bool star      = fixture == "star";
+  const bool synthetic = star || fixture == "auto" || fixture == "retry" ||
                          fixture == "inherit" || fixture == "auto-keys" ||
                          fixture == "auto-bytes" || fixture == "dense";
 #ifdef HIF_PREFIX_ADMISSION
   auto& audit   = prefix_audit::audit;
   audit.fixture = fixture.c_str();
-  audit.assembly(d, w, size_t(mb) << 20, mode == "trace");
+  // Charge at least the synthetic rows and slots before constructing them.
+  audit.assembly(d, synthetic ? (star ? 30 : 15) : w, size_t(mb) << 20,
+                 mode == "trace");
   if (fixture == "overflow")
     audit.check("overflow", [](auto& r) { r.sparse("impossible", SIZE_MAX); });
 #endif
@@ -154,22 +165,34 @@ int main(int argc, char** argv) {
     mesh.ptr                     = {0};
     mesh.col.clear();
     mesh.val.clear();
-    mesh.marked.assign(211, 0);
-    mesh.shifted.assign(211, 0);
-    for (int i = 0; i < 211; ++i) {
-      if (i < 120) {
+    const int rows = star ? 881 : 211;
+    mesh.marked.assign(rows, 0);
+    mesh.shifted.assign(rows, 0);
+    for (int i = 0; i < rows; ++i) {
+      if (i < (star ? 300 : 120)) {
         mesh.col.insert(mesh.col.end(), {i - i % 2, i - i % 2 + 1});
         mesh.val.insert(mesh.val.end(), {i % 2 ? 1. : .1, i % 2 ? .1 : 1.});
+      } else if (star && i < 480) {
+        // A center ordered before 179 leaves creates fill on the pivot retry.
+        if (i == 300) {
+          for (int j = 300; j < 480; ++j) {
+            mesh.col.push_back(j);
+            mesh.val.push_back(j == 300 ? 1. : .03);
+          }
+        } else {
+          mesh.col.insert(mesh.col.end(), {300, i});
+          mesh.val.insert(mesh.val.end(), {.03, 1.});
+        }
       } else {
         mesh.col.push_back(i);
         // Leave 81 weak diagonals after pivoting. With 80 the dense
         // fill test reaches equality and never enters the next level.
-        mesh.val.push_back(i < 201 ? .1 : 1.);
+        mesh.val.push_back(star || i < 201 ? .1 : 1.);
       }
       mesh.ptr.push_back(mesh.col.size());
     }
 #  ifdef HIF_PREFIX_ADMISSION
-    audit.expected = 211;
+    audit.expected = rows;
     if (fixture == "dense") audit.dense_limit = 15;
 #  endif
   }
@@ -183,8 +206,10 @@ int main(int argc, char** argv) {
   std::printf(
       R"({"dim":%d,"width":%d,"seed":%d,"shape":"%s","mode":"%s","matrix_MiB":%d,"n":%zu,"nnz":%zu,"cells":%zu,"thin":%zu,"marked":%zu,"min_quality":%.17g,"assembly":%.12g,"degrees":{)",
       synthetic ? 0 : d, synthetic ? 0 : w, seed,
-      synthetic ? "retry-blocks" : shape.c_str(), mode.c_str(), mb, A.nrows(),
-      A.nnz(), mesh.cells, mesh.thin_cells,
+      star        ? "pivot-star"
+      : synthetic ? "retry-blocks"
+                  : shape.c_str(),
+      mode.c_str(), mb, A.nrows(), A.nnz(), mesh.cells, mesh.thin_cells,
       size_t(std::count(mesh.marked.begin(), mesh.marked.end(), 1)),
       mesh.min_quality, assembly);
   for (auto [degree, count] : degrees)
@@ -272,7 +297,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s%zu", j ? "," : "", size_t((*perm)[j]));
       std::fputc(']', stderr);
     }
-    std::fprintf(stderr, "}\n");
+    std::fprintf(stderr, R"(,"pivots":[)");
+    for (size_t j = 0; j < lev.m; ++j)
+      std::fprintf(stderr, "%s%.17g", j ? "," : "", lev.d_B[j]);
+    std::fprintf(stderr, "]}\n");
   }
 #endif
   counts.resize(t.attempts.size());
@@ -350,6 +378,12 @@ int main(int argc, char** argv) {
   for (auto& v : b) v = (gen() & 1) ? 1. : -1.;
   start              = Clock::now();
   auto [x, flag, it] = gmres_hif(A, b, meter, 30, 1.e-9, 300, 0);
+#ifdef HIF_PREFIX_FIXTURES
+  std::fprintf(stderr, R"({"event":"solution","x":[)");
+  for (size_t j = 0; j < x.size(); ++j)
+    std::fprintf(stderr, "%s%.17g", j ? "," : "", x[j]);
+  std::fprintf(stderr, "]}\n");
+#endif
   A.multiply(x, r);
   for (size_t i = 0; i < b.size(); ++i) r[i] -= b[i];
   const double residual = hif::norm2(r) / hif::norm2(b);

@@ -357,7 +357,7 @@ class Array {
     }
     const size_type cap  = _size ? 1.2 * n : n;  // 20% more
 #ifdef HIF_ALLOCATION_AUDIT
-    HIF_ALLOCATION_AUDIT(growth(_cap, cap, sizeof(value_type)));
+    HIF_ALLOCATION_AUDIT(growth(this, _cap, cap, sizeof(value_type)));
 #endif
     pointer         data = new (std::nothrow) value_type[cap];
     hif_assert(data, "memory allocation failed");
@@ -376,6 +376,9 @@ class Array {
     _size   = n;
     _cap    = cap;
     _status = DATA_OWN;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(installed(this, _cap));
+#endif
   }
 
   /// \brief reserve space for Array
@@ -386,7 +389,7 @@ class Array {
     hif_assert(_status != DATA_WRAP, "cannot call reserve for external data");
     if (_cap >= n) return;
 #ifdef HIF_ALLOCATION_AUDIT
-    HIF_ALLOCATION_AUDIT(growth(_cap, n, sizeof(value_type)));
+    HIF_ALLOCATION_AUDIT(growth(this, _cap, n, sizeof(value_type)));
 #endif
     pointer data = new (std::nothrow) value_type[n];
     hif_assert(data, "memory allocation failed");
@@ -406,6 +409,9 @@ class Array {
     _cap    = n;
     _size   = size_bak;
     _status = DATA_OWN;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(installed(this, _cap));
+#endif
   }
 
   /// \brief append a new value
