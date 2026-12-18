@@ -39,6 +39,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #  include <random>
 #endif  // HIF_SAVE_FIRST_LEVEL_PERM_A
 
+#include "hif/alg/Crout.hpp"
+#include "hif/alg/HoldTrace.hpp"
+#include "hif/alg/Schur.hpp"
+#include "hif/alg/thresholds.hpp"
 #include "hif/ds/Array.hpp"
 #include "hif/ds/CompressedStorage.hpp"
 #include "hif/ds/DenseMatrix.hpp"
@@ -47,10 +51,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include "hif/pre/driver.hpp"
 #include "hif/utils/Timer.hpp"
 #include "hif/utils/common.hpp"
-
-#include "hif/alg/Crout.hpp"
-#include "hif/alg/Schur.hpp"
-#include "hif/alg/thresholds.hpp"
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
 
@@ -77,7 +77,7 @@ namespace internal {
 /// \param[in] lvl levels
 /// \return refined parameters
 inline std::tuple<double, double, double, double, double, double>
-determine_fac_pars(const Options &opts, const int lvl) {
+determine_fac_pars(const Options& opts, const int lvl) {
   double kappa_d, kappa, tau_U, tau_L, alpha_L, alpha_U;
   if (opts.rf_par) {
     const int    fac  = std::min(lvl, 2);
@@ -128,8 +128,8 @@ determine_fac_pars(const Options &opts, const int lvl) {
 /// diagonal entries.
 template <class CcsType, class ScalingType, class PermType>
 inline Array<typename CcsType::value_type> extract_perm_diag(
-    const ScalingType &s, const CcsType A, const ScalingType &t,
-    const typename CcsType::size_type m, const PermType &p, const PermType &q,
+    const ScalingType& s, const CcsType A, const ScalingType& t,
+    const typename CcsType::size_type m, const PermType& p, const PermType& q,
     const typename CcsType::size_type m0 = 0) {
   using value_type = typename CcsType::value_type;
   using size_type  = typename CcsType::size_type;
@@ -185,8 +185,8 @@ inline Array<typename CcsType::value_type> extract_perm_diag(
 /// \f]
 template <class CrsType, class ScalingType, class PermType>
 inline typename CrsType::other_type extract_E(
-    const ScalingType &s, const CrsType &A, const ScalingType &t,
-    const typename CrsType::size_type m, const PermType &p, const PermType &q) {
+    const ScalingType& s, const CrsType& A, const ScalingType& t,
+    const typename CrsType::size_type m, const PermType& p, const PermType& q) {
   // it's efficient to extract E from CRS
   static_assert(CrsType::ROW_MAJOR, "input A must be CRS!");
   using ccs_type    = typename CrsType::other_type;
@@ -206,7 +206,7 @@ inline typename CrsType::other_type extract_E(
     return E;
   }
 
-  auto &col_start = E.col_start();
+  auto& col_start = E.col_start();
   col_start.resize(m + 1);
   hif_error_if(col_start.status() == DATA_UNDEF, "memory allocation failed");
   std::fill(col_start.begin(), col_start.end(), 0);
@@ -224,14 +224,15 @@ inline typename CrsType::other_type extract_E(
 
   if (!col_start[m]) {
 #ifdef HIF_DEBUG
-    hif_warning("exactly zero E, this most likely is a bug! Continue anyway...");
+    hif_warning(
+        "exactly zero E, this most likely is a bug! Continue anyway...");
 #endif
     return E;
   }
 
   E.reserve(col_start[m]);
-  auto &row_ind = E.row_ind();
-  auto &vals    = E.vals();
+  auto& row_ind = E.row_ind();
+  auto& vals    = E.vals();
 
   hif_error_if(row_ind.status() == DATA_UNDEF || vals.status() == DATA_UNDEF,
                "memory allocation failed");
@@ -290,10 +291,10 @@ inline typename CrsType::other_type extract_E(
 ///     \mathbf{q}_{m+1:n}}
 /// \f]
 template <class CcsType, class ScalingType, class PermType, class BufferType>
-inline CcsType extract_F(const ScalingType &s, const CcsType &A,
-                         const ScalingType &               t,
-                         const typename CcsType::size_type m, const PermType &p,
-                         const PermType &q, BufferType &buf) {
+inline CcsType extract_F(const ScalingType& s, const CcsType& A,
+                         const ScalingType&                t,
+                         const typename CcsType::size_type m, const PermType& p,
+                         const PermType& q, BufferType& buf) {
   static_assert(!CcsType::ROW_MAJOR, "input A must be CCS!");
   using size_type  = typename CcsType::size_type;
   using index_type = typename CcsType::index_type;
@@ -312,7 +313,7 @@ inline CcsType extract_F(const ScalingType &s, const CcsType &A,
     return F;
   }
 
-  auto &col_start = F.col_start();
+  auto& col_start = F.col_start();
   col_start.resize(N + 1);
   hif_error_if(col_start.status() == DATA_UNDEF, "memory allocation failed");
   col_start.front() = 0;
@@ -329,14 +330,15 @@ inline CcsType extract_F(const ScalingType &s, const CcsType &A,
 
   if (!(col_start[N])) {
 #ifdef HIF_DEBUG
-    hif_warning("exactly zero F, this most likely is a bug! Continue anyway...");
+    hif_warning(
+        "exactly zero F, this most likely is a bug! Continue anyway...");
 #endif
     return F;
   }
 
   F.reserve(col_start[N]);
-  auto &row_ind = F.row_ind();
-  auto &vals    = F.vals();
+  auto& row_ind = F.row_ind();
+  auto& vals    = F.vals();
   hif_error_if(row_ind.status() == DATA_UNDEF || vals.status() == DATA_UNDEF,
                "memory allocation failed");
 
@@ -395,17 +397,17 @@ class CompressedTypeTrait {
   /// \return reference to \a A
   /// \sa crs_type, select_ccs
   template <class T = void>
-  inline static const crs_type &select_crs(
-      const CsType1 &A, const CsType2 & /* B */,
-      const typename std::enable_if<_1_IS_CRS, T>::type * = nullptr) {
+  inline static const crs_type& select_crs(
+      const CsType1& A, const CsType2& /* B */,
+      const typename std::enable_if<_1_IS_CRS, T>::type* = nullptr) {
     return A;
   }
 
   // dual version
   template <class T = void>
-  inline static const crs_type &select_crs(
-      const CsType1 & /* A */, const CsType2 &B,
-      const typename std::enable_if<!_1_IS_CRS, T>::type * = nullptr) {
+  inline static const crs_type& select_crs(
+      const CsType1& /* A */, const CsType2& B,
+      const typename std::enable_if<!_1_IS_CRS, T>::type* = nullptr) {
     return B;
   }
 
@@ -414,17 +416,17 @@ class CompressedTypeTrait {
   /// \return reference to \a B
   /// \sa ccs_type, select_crs
   template <class T = void>
-  inline static const ccs_type &select_ccs(
-      const CsType1 & /* A */, const CsType2 &B,
-      const typename std::enable_if<_1_IS_CRS, T>::type * = nullptr) {
+  inline static const ccs_type& select_ccs(
+      const CsType1& /* A */, const CsType2& B,
+      const typename std::enable_if<_1_IS_CRS, T>::type* = nullptr) {
     return B;
   }
 
   // dual version
   template <class T = void>
-  inline static const ccs_type &select_ccs(
-      const CsType1 &A, const CsType2 & /* B */,
-      const typename std::enable_if<!_1_IS_CRS, T>::type * = nullptr) {
+  inline static const ccs_type& select_ccs(
+      const CsType1& A, const CsType2& /* B */,
+      const typename std::enable_if<!_1_IS_CRS, T>::type* = nullptr) {
     return A;
   }
 };
@@ -440,15 +442,15 @@ class CompressedTypeTrait {
 /// \param[in] m leading block size
 /// \param[in] dfrs total number of deferrals
 template <class L_Type, class U_Type, class IndPtrArray>
-inline void compress_tails(U_Type &U, L_Type &L, const IndPtrArray &U_start,
-                           const IndPtrArray &                   L_start,
+inline void compress_tails(U_Type& U, L_Type& L, const IndPtrArray& U_start,
+                           const IndPtrArray&                    L_start,
                            const typename IndPtrArray::size_type m,
                            const typename IndPtrArray::size_type dfrs) {
   using size_type  = typename IndPtrArray::size_type;
   using index_type = typename L_Type::index_type;
 
   if (dfrs) {
-    const auto comp_index = [=](index_type &j) { j -= dfrs; };
+    const auto comp_index = [=](index_type& j) { j -= dfrs; };
     auto       U_first = U.col_ind().begin(), L_first = L.row_ind().begin();
     for (size_type i(0); i < m; ++i) {
       std::for_each(U_first + U_start[i], U.col_ind_end(i), comp_index);
@@ -504,8 +506,8 @@ inline void print_post_flag(const int flag) {
 /// \param[in] AT Transpose of A
 /// \return The pattern symmetry ratio
 template <class MatType, class OtherType>
-inline double compute_pattern_symm_ratio(const MatType &  A,
-                                         const OtherType &AT) {
+inline double compute_pattern_symm_ratio(const MatType&   A,
+                                         const OtherType& AT) {
   using value_type = typename MatType::value_type;
   using index_type = typename MatType::index_type;
   using size_type  = typename MatType::size_type;
@@ -550,6 +552,7 @@ inline double compute_pattern_symm_ratio(const MatType &  A,
 /// \param[in,out] row_sizes local row nnz of user input
 /// \param[in,out] col_sizes local column nnz of user input
 /// \param[in,out] stats hierarchical stats
+/// \param[in,out] trace optional paired holds and attempt history
 /// \param[in] schur_threads (optional) threads usedin Schur-related
 ///                          computations
 /// \param[out] auto_pivot_tag (optional) pivoting tag for PIVOT_AUTO
@@ -559,11 +562,13 @@ inline double compute_pattern_symm_ratio(const MatType &  A,
 template <bool IsSymm, class CsType, class CroutStreamer, class PrecsType,
           class IntArray>
 inline CsType level_factorize(
-    const CsType &A, const typename CsType::size_type m0,
-    const typename CsType::size_type N, const Options &opts,
-    const CroutStreamer &Crout_info, PrecsType &precs, IntArray &row_sizes,
-    IntArray &col_sizes, typename CsType::size_type *stats,
-    const int schur_threads = 1, int *auto_pivot_tag = nullptr) {
+    const CsType& A, const typename CsType::size_type m0,
+    const typename CsType::size_type N, const Options& opts,
+    const CroutStreamer& Crout_info, PrecsType& precs, IntArray& row_sizes,
+    IntArray& col_sizes, typename CsType::size_type* stats,
+    const int schur_threads = 1, int* auto_pivot_tag = nullptr,
+    HoldTrace* trace = nullptr) {
+  if (trace) trace->start = HoldTrace::Clock::now();
   typedef CsType                      input_type;
   typedef typename CsType::other_type other_type;
   using cs_trait = internal::CompressedTypeTrait<input_type, other_type>;
@@ -622,8 +627,8 @@ inline CsType level_factorize(
 
   // now use our trait and its static methods to precisely determine the ccs
   // and crs components.
-  const crs_type &A_crs = cs_trait::select_crs(A, A_counterpart);
-  const ccs_type &A_ccs = cs_trait::select_ccs(A, A_counterpart);
+  const crs_type& A_crs = cs_trait::select_crs(A, A_counterpart);
+  const ccs_type& A_ccs = cs_trait::select_ccs(A, A_counterpart);
 
   // handle row and column sizes
   if (cur_level == 1u) {
@@ -684,6 +689,7 @@ inline CsType level_factorize(
     std::fill(t.begin(), t.end(), scalar_type(1));
     m = A.nrows();
   }
+  if (trace) m = trace->partition(cur_level, false, m, p, q);
   timer.finish();  // prefile pre-processing
 
   // if post flag is 0, means we do standard Schur treatment after ILU
@@ -751,7 +757,7 @@ inline CsType level_factorize(
                  cur_level);
   }
 
-  const Array<indptr_type> &Crout_L_start = !IsSymm ? L_start : L_offsets;
+  const Array<indptr_type>& Crout_L_start = !IsSymm ? L_start : L_offsets;
 
   // create buffer for L and U lists
   Array<index_type> L_list(A.nrows() * 2), U_list(A.ncols() * 2);
@@ -865,7 +871,7 @@ inline CsType level_factorize(
           continue;
         }
         break;
-      }                      // while
+      }  // while
       if (m == step) break;  // break for
     }
 
@@ -1028,6 +1034,8 @@ inline CsType level_factorize(
 
   timer.finish();  // profile Crout update
 
+  if (trace) trace->record(m, info_counter, 0);
+
   // analyze reminder size
   if (!post_flag && (double)m <= 0.25 * m2) {
     post_flag = 2;  // check after factorization
@@ -1046,6 +1054,7 @@ inline CsType level_factorize(
       hif_info(
           "directly return the input for pivoting factorization due to "
           "too-many dynamic deferrals...");
+    if (trace) trace->finish(true);
     return A;
   }
 
@@ -1060,7 +1069,7 @@ inline CsType level_factorize(
   stats[5] += info_counter[3] + info_counter[4];  // space-based droppings
 
   // now we are done
-  if (hif_verbose(INFO2, opts)) {
+  if ((!trace || m) && hif_verbose(INFO2, opts)) {
     hif_info(
         "finish Crout update...\n"
         "\ttotal deferrals=%zd\n"
@@ -1192,6 +1201,7 @@ inline CsType level_factorize(
                                    schur_threads);
 #endif
       timer2.finish();
+      if (trace) trace->attempts.back().schur = timer2.time();
       if (hif_verbose(INFO, opts))
         hif_info("pure Schur computation time: %gs...", timer2.time());
     } while (false);
@@ -1224,6 +1234,8 @@ inline CsType level_factorize(
         S.nnz(), L_nnz, L_B.nnz(), U_nnz, U_B.nnz(), dense_thres1,
         dense_thres2);
 
+  if (trace) trace->commit(m, p, q);
+
   // test H version
   const size_type nm = n - m;
   dense_type      S_D;
@@ -1234,6 +1246,7 @@ inline CsType level_factorize(
       nm <= dense_thres2 || !m) {
     // NOTE: if pivoting is auto, then we try to compute the Schur using the
     // pivoting kernel.
+    if (trace) trace->budget(nm, S.nnz());
     S_D = dense_type::from_sparse(S);
     if (hif_verbose(INFO, opts))
       hif_info("converted Schur complement (S) to dense for last level...");
@@ -1267,7 +1280,7 @@ inline CsType level_factorize(
   }
 
   // recursive function free
-  if (cur_level > 1u) const_cast<input_type &>(A).destroy();
+  if (cur_level > 1u) const_cast<input_type&>(A).destroy();
 
   precs.emplace_back(m, n, std::move(L_B), std::move(d), std::move(U_B),
                      std::move(E), std::move(F), std::move(s), std::move(t),
@@ -1282,9 +1295,16 @@ inline CsType level_factorize(
 
   // if dense is not empty, then push it back
   if (!S_D.empty()) {
-    auto &last_level = precs.back().dense_solver;
+    auto& last_level = precs.back().dense_solver;
     last_level.set_matrix(std::move(S_D));
+    if (trace) trace->enter(last_level.mat().nrows());
     last_level.factorize(opts);
+    if (trace) {
+      trace->qr_seconds = std::chrono::duration<double>(
+                              HoldTrace::Clock::now() - trace->qr_start)
+                              .count();
+      trace->rank = last_level.rank();
+    }
     if (hif_verbose(INFO, opts)) {
       hif_info(
           "successfully factorized the dense component of "
@@ -1301,6 +1321,7 @@ inline CsType level_factorize(
 
   if (hif_verbose(INFO, opts)) hif_info("\nfinish level %zd.", cur_level);
 
+  if (trace) trace->finish(false);
   if (precs.back().is_last_level()) return input_type();
   return input_type(S);
 }

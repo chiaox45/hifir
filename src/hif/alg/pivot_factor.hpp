@@ -34,10 +34,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include <type_traits>
 #include <utility>
 
-#include "hif/ds/AugmentedStorage.hpp"
-
 #include "hif/alg/PivotCrout.hpp"
 #include "hif/alg/factor.hpp"
+#include "hif/ds/AugmentedStorage.hpp"
 
 namespace hif {
 
@@ -56,6 +55,7 @@ namespace hif {
 /// \param[in,out] row_sizes local row nnz of user input
 /// \param[in,out] col_sizes local column nnz of user input
 /// \param[in,out] stats hierarchical stats
+/// \param[in,out] trace optional paired holds and attempt history
 /// \param[in] schur_threads threads usedin Schur-related computations
 /// \return Schur complement for next level (if needed), in the same type as
 ///         that of the input, i.e. \a CsType
@@ -63,11 +63,12 @@ namespace hif {
 /// \ingroup fac
 template <class CsType, class CroutStreamer, class PrecsType, class IntArray>
 inline CsType pivot_level_factorize(
-    const CsType &A, const typename CsType::size_type m0,
-    const typename CsType::size_type N, const Options &opts,
-    const CroutStreamer &Crout_info, PrecsType &precs, IntArray &row_sizes,
-    IntArray &col_sizes, typename CsType::size_type *stats,
-    const int schur_threads = 1) {
+    const CsType& A, const typename CsType::size_type m0,
+    const typename CsType::size_type N, const Options& opts,
+    const CroutStreamer& Crout_info, PrecsType& precs, IntArray& row_sizes,
+    IntArray& col_sizes, typename CsType::size_type* stats,
+    const int schur_threads = 1, HoldTrace* trace = nullptr) {
+  if (trace) trace->start = HoldTrace::Clock::now();
   typedef CsType                      input_type;
   typedef typename CsType::other_type other_type;
   using cs_trait = internal::CompressedTypeTrait<input_type, other_type>;
@@ -98,8 +99,8 @@ inline CsType pivot_level_factorize(
 
   // now use our trait and its static methods to precisely determine the ccs
   // and crs components.
-  const crs_type &A_crs = cs_trait::select_crs(A, A_counterpart);
-  const ccs_type &A_ccs = cs_trait::select_ccs(A, A_counterpart);
+  const crs_type& A_crs = cs_trait::select_crs(A, A_counterpart);
+  const ccs_type& A_ccs = cs_trait::select_ccs(A, A_counterpart);
 
   // handle row and column sizes
   if (cur_level == 1u) {
@@ -159,6 +160,7 @@ inline CsType pivot_level_factorize(
     m = A.nrows();
   }
 
+  if (trace) m = trace->partition(cur_level, true, m, p, q);
   timer.finish();  // prefile pre-processing
 
   // if post flag is 0, means we do standard Schur treatment after ILU
@@ -355,7 +357,7 @@ inline CsType pivot_level_factorize(
           continue;
         }
         break;
-      }                      // while
+      }  // while
       if (m == step) break;  // break for
     }
 
@@ -485,6 +487,8 @@ inline CsType pivot_level_factorize(
 
   timer.finish();  // profile Crout update
 
+  if (trace) trace->record(m, info_counter, info_counter[7] + info_counter[8]);
+
   // analyze reminder size
   if (!post_flag && (double)m <= 0.25 * m2) {
     post_flag = 2;  // check after factorization
@@ -505,7 +509,7 @@ inline CsType pivot_level_factorize(
   stats[5] += info_counter[3] + info_counter[4];  // space-based droppings
 
   // now we are done
-  if (hif_verbose(INFO2, opts)) {
+  if ((!trace || m) && hif_verbose(INFO2, opts)) {
     hif_info(
         "finish Crout update...\n"
         "\ttotal deferrals=%zd\n"
@@ -646,6 +650,7 @@ inline CsType pivot_level_factorize(
                                    schur_threads);
 #endif
       timer2.finish();
+      if (trace) trace->attempts.back().schur = timer2.time();
       if (hif_verbose(INFO, opts))
         hif_info("pure Schur computation time: %gs...", timer2.time());
     } while (false);
@@ -678,6 +683,8 @@ inline CsType pivot_level_factorize(
         S.nnz(), L_nnz, L_B.nnz(), U_nnz, U_B.nnz(), dense_thres1,
         dense_thres2);
 
+  if (trace) trace->commit(m, p, q);
+
   // test H version
   const size_type nm = n - m;
   dense_type      S_D;
@@ -686,6 +693,7 @@ inline CsType pivot_level_factorize(
   if (post_flag < 0 ||
       (size_type)std::ceil(nm * nm * opts.rho) <= dense_thres1 ||
       nm <= dense_thres2 || !m) {
+    if (trace) trace->budget(nm, S.nnz());
     S_D = dense_type::from_sparse(S);
     if (hif_verbose(INFO, opts))
       hif_info("converted Schur complement (S) to dense for last level...");
@@ -719,7 +727,7 @@ inline CsType pivot_level_factorize(
   }
 
   // recursive function free
-  if (cur_level > 1u) const_cast<input_type &>(A).destroy();
+  if (cur_level > 1u) const_cast<input_type&>(A).destroy();
 
   precs.emplace_back(m, n, std::move(L_B), std::move(d), std::move(U_B),
                      std::move(E), std::move(F), std::move(s), std::move(t),
@@ -734,9 +742,16 @@ inline CsType pivot_level_factorize(
 
   // if dense is not empty, then push it back
   if (!S_D.empty()) {
-    auto &last_level = precs.back().dense_solver;
+    auto& last_level = precs.back().dense_solver;
     last_level.set_matrix(std::move(S_D));
+    if (trace) trace->enter(last_level.mat().nrows());
     last_level.factorize(opts);
+    if (trace) {
+      trace->qr_seconds = std::chrono::duration<double>(
+                              HoldTrace::Clock::now() - trace->qr_start)
+                              .count();
+      trace->rank = last_level.rank();
+    }
     if (hif_verbose(INFO, opts)) {
       hif_info(
           "successfully factorized the dense component of "
@@ -753,6 +768,7 @@ inline CsType pivot_level_factorize(
 
   if (hif_verbose(INFO, opts)) hif_info("\nfinish level %zd.", cur_level);
 
+  if (trace) trace->finish(false);
   if (precs.back().is_last_level()) return input_type();
   return input_type(S);
 }

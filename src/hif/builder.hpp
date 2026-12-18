@@ -45,14 +45,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include "hif/alg/symm_factor.hpp"
 #include "hif/utils/common.hpp"
 #include "hif/utils/mt.hpp"
-
 #include "hif/version.h"
 
 namespace hif {
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
 namespace internal {
-const static char *intro =
+const static char* intro =
     "\n"
     "=======================================================================\n"
     "|           HIF: Hybrid Incomplete Factorization                      |\n"
@@ -83,9 +82,11 @@ static bool introduced = false;
 /// \tparam UserDenseFactor Potential user customized dense factor
 ///
 /// This is top user interface (C++); it is designed as a preconditioner that
-/// can be easily plugged into other codes. There are two core member functions, 1)
-/// \ref factorize a multilevel ILU preconditioner and 2) \ref triangular-solve the
-/// preconditioner system. For computing preconditioner, the input can be either
+/// can be easily plugged into other codes. There are two core member functions,
+/// 1)
+/// \ref factorize a multilevel ILU preconditioner and 2) \ref triangular-solve
+/// the preconditioner system. For computing preconditioner, the input can be
+/// either
 /// \ref CCS or \ref CRS, for solving, the input must be \ref Array. However,
 /// be aware that both CCS/CRS and Array can be used as external data wrappers,
 /// thus one should not worry about input data duplications.
@@ -104,7 +105,8 @@ static bool introduced = false;
 ///     builder.solve(...);
 ///   }
 /// \endcode
-template <class ValueType, class IndexType = int, class IndPtrType = std::ptrdiff_t,
+template <class ValueType, class IndexType = int,
+          class IndPtrType                       = std::ptrdiff_t,
           template <class> class UserDenseFactor = DefaultDenseSolver>
 class HIF {
  public:
@@ -149,10 +151,10 @@ class HIF {
   // utilities
 
   /// \brief get constant reference to preconditioners
-  inline const precs_type &precs() const { return _precs; }
+  inline const precs_type& precs() const { return _precs; }
 
   /// \brief get normal reference to preconditioners
-  inline precs_type &precs() { return _precs; }
+  inline precs_type& precs() { return _precs; }
 
   /// \brief compute the overall nnz of the multilevel preconditioners
   inline size_type nnz() const {
@@ -166,7 +168,7 @@ class HIF {
   /// \brief get the numerical rank
   inline size_type rank() const {
     if (empty()) return 0u;
-    const auto &prec_last = precs().back();
+    const auto& prec_last = precs().back();
     return std::min(nrows(), ncols()) -
            ((prec_last.n - prec_last.m) - prec_last.last_rank());
   }
@@ -215,7 +217,7 @@ class HIF {
   /// are due to zero diagonals that occurs when applying symmetric
   /// preprocessing.
   inline size_type stats(const size_type entry) const {
-    static const char *help =
+    static const char* help =
         "\t0: total deferrals\n"
         "\t1: dynamic deferrals\n"
         "\t2: dynamic deferrals due to bad diagonals\n"
@@ -235,7 +237,7 @@ class HIF {
 
   /// \brief get constant reference to a specific level
   /// \note This function takes linear time complexity
-  inline const prec_type &prec(const size_type level) const {
+  inline const prec_type& prec(const size_type level) const {
     hif_error_if(level >= levels(), "%zd exceeds the total level number %zd",
                  level, levels());
     auto itr = _precs.cbegin();
@@ -259,10 +261,20 @@ class HIF {
   /// \param[in] params control parameters, using the default values
   /// \param[in] m0 leading block size, if it's zero (default), then the routine
   ///               will assume an asymmetric leading block.
+  /// \param[in,out] trace optional FP64 QRCP holds for general factorization
   /// \sa solve
   template <class CsType>
-  inline void factorize(const CsType &A, const Params &params = DEFAULT_PARAMS,
-                        const size_type m0 = 0u) {
+  inline void factorize(const CsType& A, const Params& params = DEFAULT_PARAMS,
+                        const size_type m0 = 0u, HoldTrace* trace = nullptr) {
+    if (trace) {
+      constexpr bool supported =
+          std::is_same<value_type, double>::value &&
+          std::is_same<typename prec_type::sss_solver_type,
+                       QRCP<double>>::value;
+      hif_error_if(!supported || m0 || params.is_symm,
+                   "holds require general FP64 QRCP without a leading block");
+      trace->reset(A.nrows());
+    }
     const static internal::StdoutStruct  Crout_cout;
     const static internal::DummyStreamer Crout_cout_dummy;
     using cs_type =
@@ -270,9 +282,8 @@ class HIF {
 
     static_assert(sizeof(index_type) == sizeof(typename CsType::index_type),
                   "inconsistent index types");
-    static_assert(
-        sizeof(index_type) == sizeof(typename CsType::index_type),
-        "inconsistent indptr types");
+    static_assert(sizeof(index_type) == sizeof(typename CsType::index_type),
+                  "inconsistent indptr types");
 
     // print introduction
     if (hif_verbose(INFO, params)) {
@@ -311,10 +322,10 @@ class HIF {
     if (A.nrows()) {
       if (A.ind_start()[0] == indptr_type(0)) {
         // 0-based, shallow copy
-        AA.ind_start() = iparray_type(
-            A.ind_start().size(), (indptr_type *)A.ind_start().data(), true);
+        AA.ind_start() = iparray_type(A.ind_start().size(),
+                                      (indptr_type*)A.ind_start().data(), true);
         AA.inds() =
-            iarray_type(A.inds().size(), (index_type *)A.inds().data(), true);
+            iarray_type(A.inds().size(), (index_type*)A.inds().data(), true);
       } else if (A.ind_start()[0] == indptr_type(1)) {
         // 1-based
         if (hif_verbose(INFO, params))
@@ -330,7 +341,7 @@ class HIF {
     }
     // check value type consistency
     if (std::is_same<value_type, typename CsType::value_type>::value)
-      AA.vals() = array_type(A.nnz(), (value_type *)A.vals().data(), true);
+      AA.vals() = array_type(A.nnz(), (value_type*)A.vals().data(), true);
     else {
       if (hif_verbose(INFO, params))
         hif_info("converting value type precision...");
@@ -352,10 +363,10 @@ class HIF {
     iarray_type row_sizes, col_sizes;
     if (hif_verbose(FAC, params))
       _factorize_kernel(AA, m0, params, row_sizes, col_sizes, Crout_cout,
-                        schur_threads);
+                        schur_threads, false, trace);
     else
       _factorize_kernel(AA, m0, params, row_sizes, col_sizes, Crout_cout_dummy,
-                        schur_threads);
+                        schur_threads, false, trace);
     t.finish();
     if (hif_verbose(INFO, params)) {
       const size_type Nnz = nnz();
@@ -385,16 +396,16 @@ class HIF {
   /// aims for mixed-precision computation.
   template <bool IsCrs, class IndexType_, class ValueType_,
             class IndPtrType_ = std::ptrdiff_t>
-  inline void factorize(const size_type n, const IndPtrType_ *indptr,
-                        const IndexType_ *indices, const ValueType_ *vals,
-                        const Params &  params = DEFAULT_PARAMS,
+  inline void factorize(const size_type n, const IndPtrType_* indptr,
+                        const IndexType_* indices, const ValueType_* vals,
+                        const Params&   params = DEFAULT_PARAMS,
                         const size_type m0     = 0u) {
     using foreign_crs_type = CRS<ValueType_, IndexType_, IndPtrType_>;
     using foreign_ccs_type = typename foreign_crs_type::other_type;
     using foreign_cs_type  = typename std::conditional<IsCrs, foreign_crs_type,
-                                                      foreign_ccs_type>::type;
-    const foreign_cs_type A(n, (IndPtrType_ *)indptr, (IndexType_ *)indices,
-                            (ValueType_ *)vals, true);
+                                                       foreign_ccs_type>::type;
+    const foreign_cs_type A(n, (IndPtrType_*)indptr, (IndexType_*)indices,
+                            (ValueType_*)vals, true);
     factorize(A, params, m0);
   }
 
@@ -407,7 +418,7 @@ class HIF {
   /// \param[in] r (optional) dimension for back solve for last level
   ///              efault is its numerical rank
   template <class RhsType, class SolType>
-  inline void solve(const RhsType &b, SolType &x, const bool trans = false,
+  inline void solve(const RhsType& b, SolType& x, const bool trans = false,
                     const size_type r = 0u) const {
     hif_error_if(empty(), "MILU-Prec is empty!");
     hif_error_if(b.size() != x.size(), "unmatched sizes");
@@ -431,8 +442,8 @@ class HIF {
   /// \param[in] r (optional) dimension for back solve for last level
   ///              default is its numerical rank
   template <class RhsValueType, class SolValueType, size_type Nrhs>
-  inline void solve_mrhs(const Array<std::array<RhsValueType, Nrhs>> &b,
-                         Array<std::array<SolValueType, Nrhs>> &      x,
+  inline void solve_mrhs(const Array<std::array<RhsValueType, Nrhs>>& b,
+                         Array<std::array<SolValueType, Nrhs>>&       x,
                          const size_type r = 0u) const {
     hif_error_if(empty(), "MILU-Prec is empty!");
     hif_error_if(b.size() != x.size(), "unmatched sizes");
@@ -440,7 +451,7 @@ class HIF {
     const auto nw = compute_prec_work_space(_precs.cbegin(), _precs.cend());
     if (_prec_work.empty()) _prec_work.resize(nw * Nrhs);
     Array<std::array<boost_value_type, Nrhs>> w(
-        nw, (std::array<boost_value_type, Nrhs> *)_prec_work.data(), true);
+        nw, (std::array<boost_value_type, Nrhs>*)_prec_work.data(), true);
     prec_solve_mrhs(_precs.cbegin(), b, r, x, w);
   }
 
@@ -456,8 +467,8 @@ class HIF {
   /// \param[in] r (optional) dimension for back solve for last level
   ///            default is its numerical rank
   template <class Matrix, class RhsType, class SolType>
-  inline void hifir(const Matrix &A, const RhsType &b, const size_type N,
-                    SolType &x, const bool trans = false,
+  inline void hifir(const Matrix& A, const RhsType& b, const size_type N,
+                    SolType& x, const bool trans = false,
                     const size_type r = static_cast<size_type>(-1)) const {
     // NOTE, do not assume A shares interface of CRS, as it can be
     // user callback
@@ -480,8 +491,8 @@ class HIF {
   ///         if flag > 0, then it diverges; otherwise, it reaches maxit bound.
   template <class Matrix, class RhsType, class SolType>
   inline std::pair<size_type, int> hifir(
-      const Matrix &A, const RhsType &b, const size_type N, const double *betas,
-      SolType &x, const bool trans = false,
+      const Matrix& A, const RhsType& b, const size_type N, const double* betas,
+      SolType& x, const bool trans = false,
       const size_type r = static_cast<size_type>(-1)) const {
     // NOTE, do not assume A shares interface of CRS, as it can be
     // user callback
@@ -500,7 +511,7 @@ class HIF {
   /// \param[in] r (optional) dimension for back solve for last level
   ///              default is its numerical rank
   template <class RhsType, class SolType>
-  inline void mmultiply(const RhsType &x, SolType &y, const bool trans = false,
+  inline void mmultiply(const RhsType& x, SolType& y, const bool trans = false,
                         const size_type r = 0u) const {
     hif_error_if(empty(), "MILU-Prec is empty!");
     hif_error_if(y.size() != x.size(), "unmatched sizes");
@@ -513,12 +524,13 @@ class HIF {
 
  protected:
   template <class CsType, class CroutStreamer>
-  inline void _factorize_kernel(const CsType &A, const size_type m0,
-                                const Params &opts, iarray_type &row_sizes,
-                                iarray_type &        col_sizes,
-                                const CroutStreamer &Crout_info,
+  inline void _factorize_kernel(const CsType& A, const size_type m0,
+                                const Params& opts, iarray_type& row_sizes,
+                                iarray_type&         col_sizes,
+                                const CroutStreamer& Crout_info,
                                 const int            schur_threads = 1,
-                                const bool           must_pivot    = false) {
+                                const bool           must_pivot    = false,
+                                HoldTrace*           trace         = nullptr) {
     hif_error_if(A.nrows() != A.ncols(),
                  "Currently only squared systems are supported");
     size_type       m(m0);  // init m
@@ -545,33 +557,33 @@ class HIF {
         // instantiate IsSymm here
         S = sym ? level_factorize<true>(A, m, N, opts, Crout_info, _precs,
                                         row_sizes, col_sizes, _stats,
-                                        schur_threads)
+                                        schur_threads, nullptr, trace)
                 : level_factorize<false>(A, m, N, opts, Crout_info, _precs,
                                          row_sizes, col_sizes, _stats,
-                                         schur_threads);
+                                         schur_threads, nullptr, trace);
       else if (opts.pivot == PIVOTING_ON)
         S = pivot_level_factorize(A, m, N, opts, Crout_info, _precs, row_sizes,
-                                  col_sizes, _stats, schur_threads);
+                                  col_sizes, _stats, schur_threads, trace);
       else {
         if (must_pivot) {
           S          = pivot_level_factorize(A, m, N, opts, Crout_info, _precs,
-                                    row_sizes, col_sizes, _stats,
-                                    schur_threads);
+                                             row_sizes, col_sizes, _stats, schur_threads,
+                                             trace);
           pivot_flag = 1;  // Always recursively do pivoting
         } else
           S = sym ? level_factorize<true>(A, m, N, opts, Crout_info, _precs,
                                           row_sizes, col_sizes, _stats,
-                                          schur_threads, &pivot_flag)
+                                          schur_threads, &pivot_flag, trace)
                   : level_factorize<false>(A, m, N, opts, Crout_info, _precs,
                                            row_sizes, col_sizes, _stats,
-                                           schur_threads, &pivot_flag);
+                                           schur_threads, &pivot_flag, trace);
       }
     }
 
     // check last level
     if (_precs.empty() || !_precs.back().is_last_level())
       this->_factorize_kernel(S, 0u, opts, row_sizes, col_sizes, Crout_info,
-                              schur_threads, pivot_flag != 0);
+                              schur_threads, pivot_flag != 0, trace);
   }
 
  protected:
@@ -588,7 +600,8 @@ class HIF {
 /// \brief default HIF with \a double as value type and \a int as index
 typedef HIF<double, int> DefaultHIF;
 
-template <class ValueType, class IndexType = int, class IndPtrType = std::ptrdiff_t,
+template <class ValueType, class IndexType = int,
+          class IndPtrType                       = std::ptrdiff_t,
           template <class> class UserDenseFactor = DefaultDenseSolver>
 using Hif = HIF<ValueType, int, IndPtrType, UserDenseFactor>;
 
