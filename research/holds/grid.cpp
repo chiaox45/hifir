@@ -162,6 +162,31 @@ struct Mesh {
   }
 };
 
+/// \brief Test positive row scaling and identical marks on the legacy strip.
+/// \param[in] mesh strip mesh with unit vertical spacing
+void check_strip(const Mesh& mesh) {
+  hif_error_if(!mesh.strip || mesh.mark("p1") != mesh.mark("fd"),
+               "strip mark mismatch");
+  const auto a = mesh.assemble(true), b = mesh.assemble(false);
+  double     worst = 0;
+  for (auto node : mesh.nodes) {
+    int    row   = mesh.row[node];
+    double scale = (mesh.x(node + 1) - mesh.x(node - 1)) / 2;
+    hif_error_if(scale <= 0 || a.nnz_in_row(row) != b.nnz_in_row(row),
+                 "strip structure mismatch");
+    for (size_t j = 0; j < a.nnz_in_row(row); ++j) {
+      hif_error_if(a.ind_cbegin(row)[j] != b.ind_cbegin(row)[j],
+                   "strip column mismatch");
+      double x = a.val_cbegin(row)[j], y = b.val_cbegin(row)[j] * scale;
+      double error = std::abs(x - y) / std::max(1., std::abs(x));
+      hif_error_if(!(error <= 1.e-12), "strip value mismatch");
+      worst = std::max(worst, error);
+    }
+  }
+  std::printf("{\"n\":%zu,\"marks\":%zu,\"max_scaled_error\":%.17g}\n",
+              a.nrows(), mesh.mark("fd").size(), worst);
+}
+
 /// \brief Count every application, including the GMRES cycle correction.
 struct Meter {
   hif::DefaultHIF factor;
@@ -219,6 +244,12 @@ void dump(const IDs& ids) {
 
 /// \brief Run a single case in a fresh process.
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string(argv[1]) == "check-strip") {
+    const int d = std::stoi(argv[2]);
+    hif_error_if(d < 8 || d > 96 || d % 2, "expected even bounded grid");
+    check_strip(Mesh(d, "strip", false));
+    return 0;
+  }
   hif_error_if(argc != 7,
                "grid d p1|fd|patch regular|corner|strip "
                "stock|first|geo|uniform|degree seed base|relabel|deep");

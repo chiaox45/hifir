@@ -277,6 +277,24 @@ inline CsType pivot_level_factorize(
     step.update_kappa(U, kappa_ut, i);
     return std::abs(kappa_ut[step]) <= kappa;
   };
+  using Decision = InverseEvent::Decision;
+  auto observe   = [&](Decision why) {
+    if constexpr (std::is_same_v<value_type, double>) {
+      if (trace)
+        trace->emit(step.deferred_step(), step, why, kappa, p, q, A_crs, A_ccs,
+                      kappa_l, kappa_ut, false, [&](auto add) {
+                      auto scan = [&](bool upper, const auto& T) {
+                        auto id = T.start_aug_id(step.deferred_step());
+                        while (!T.is_nil(id)) {
+                          add(upper, T.primary_idx(id), T.val_from_aug_id(id));
+                          id = T.next_aug_id(id);
+                        }
+                      };
+                      scan(true, U);
+                      scan(false, L);
+                    });
+    }
+  };
   for (; step < m; ++step) {
     const size_type m_prev      = m;
     const size_type defers_prev = step.defers();
@@ -299,6 +317,7 @@ inline CsType pivot_level_factorize(
     bool do_defer = is_bad_diag(d[step.deferred_step()]);
     info_counter[10] += do_pivot && do_defer;
     info_counter[0] += do_defer;
+    const bool diagonal = do_defer;
 
     // compute kappa for u wrt deferred index
     step.update_kappa(U, kappa_ut);
@@ -318,6 +337,9 @@ inline CsType pivot_level_factorize(
 
     Crout_info("  perform pivoting=%s, perform deferring=%s",
                (do_pivot ? "yes" : "no"), (do_defer ? "yes" : "no"));
+
+    observe(diagonal ? Decision::diagonal
+                     : (do_defer ? Decision::inverse : Decision::accepted));
 
     // handle defer
     if (do_defer) {
@@ -346,6 +368,7 @@ inline CsType pivot_level_factorize(
         do_defer =
             std::abs(kappa_ut[step]) > kappa || std::abs(kappa_l[step]) > kappa;
         if (do_defer) {
+          observe(Decision::inverse);
           ++info_counter[1];
           continue;
         }
@@ -353,9 +376,11 @@ inline CsType pivot_level_factorize(
         d[step.deferred_step()] = step.compute_dk(
             s, A_ccs, t, P_inv, q[step.deferred_step()], L, L_start, d, U);
         if (is_bad_diag(d[step.deferred_step()])) {
+          observe(Decision::diagonal);
           ++info_counter[0];
           continue;
         }
+        observe(Decision::accepted);
         break;
       }  // while
       if (m == step) break;  // break for

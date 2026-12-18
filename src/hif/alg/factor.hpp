@@ -806,12 +806,30 @@ inline CsType level_factorize(
 
   if (hif_verbose(INFO, opts)) hif_info("start Crout update...");
   Crout step;
+  using Decision = InverseEvent::Decision;
+  auto observe   = [&](Decision why) {
+    if constexpr (std::is_same_v<value_type, double>) {
+      if (trace)
+        trace->emit(step.deferred_step(), step, why, kappa, p, q, A_crs, A_ccs,
+                      kappa_l, kappa_ut, IsSymm, [&](auto add) {
+                      auto scan = [&](bool upper, const auto& T,
+                                      const auto& list, const auto& start) {
+                        for (auto j = list[step.deferred_step()];
+                             j != index_type(-1); j = list[j])
+                          add(upper, j, *(T.val_cbegin(j) + start[j]));
+                      };
+                      scan(true, U, U_list, U_start);
+                      if (!IsSymm) scan(false, L, L_list, L_start);
+                    });
+    }
+  };
   for (; step < m; ++step) {
     // first check diagonal
     bool            pvt         = is_bad_diag(d[step.deferred_step()]);
     const size_type m_prev      = m;
     const size_type defers_prev = step.defers();
     info_counter[0] += pvt;
+    const bool diagonal = pvt;
 
     Crout_info(" Crout step %zd, leading block size %zd", step, m);
 
@@ -828,6 +846,9 @@ inline CsType level_factorize(
       pvt = std::abs(kappa_ut[step]) > kappa || std::abs(kappa_l[step]) > kappa;
       info_counter[1] += pvt;
     }
+
+    observe(diagonal ? Decision::diagonal
+                     : (pvt ? Decision::inverse : Decision::accepted));
 
     // handle defer
     if (pvt) {
@@ -854,6 +875,7 @@ inline CsType level_factorize(
         }
         pvt = is_bad_diag(d[step.deferred_step()]);
         if (pvt) {
+          observe(Decision::diagonal);
           ++info_counter[0];
           continue;
         }
@@ -867,9 +889,11 @@ inline CsType level_factorize(
         pvt =
             std::abs(kappa_ut[step]) > kappa || std::abs(kappa_l[step]) > kappa;
         if (pvt) {
+          observe(Decision::inverse);
           ++info_counter[1];
           continue;
         }
+        observe(Decision::accepted);
         break;
       }  // while
       if (m == step) break;  // break for

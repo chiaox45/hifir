@@ -31,8 +31,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <functional>
 #include <numeric>
+#include <type_traits>
 #include <vector>
 
 #include "hif/utils/log.hpp"
@@ -47,6 +50,46 @@ struct HoldAttempt {
   double      seconds = 0, schur = 0;
 };
 
+/// \brief One decision in the original active coordinates
+/// \ingroup fac
+struct InverseEvent {
+  /// \brief Candidate or accepted predecessor at this level
+  struct Pair {
+    std::size_t row, col;          ///< original active IDs
+    std::size_t row_nnz, col_nnz;  ///< incoming structural counts
+    std::size_t step;              ///< accepted prefix length before this pair
+  };
+  /// \brief One side of the signed triangular estimate
+  struct Side {
+    double      estimate = 0, sum = 0, absolute_sum = 0;
+    std::size_t count = 0;
+    Pair        source{};  ///< valid when count is positive
+    double      coefficient = 0, previous = 0, product = 0;
+
+#ifndef DOXYGEN_SHOULD_SKIP_THIS
+    void add(Pair from, double entry, double value) {
+      const double term = entry * value;
+      sum += term;
+      absolute_sum += std::abs(term);
+      if (!count || std::abs(term) > std::abs(product) ||
+          (std::abs(term) == std::abs(product) && from.step < source.step)) {
+        source      = from;
+        coefficient = entry;
+        previous    = value;
+        product     = term;
+      }
+      ++count;
+    }
+#endif
+  };
+  enum class Decision { accepted, diagonal, inverse };
+  std::size_t attempt, position;  ///< zero-based attempt and eligible ordinal
+  Pair        candidate;
+  Decision    decision;
+  double      limit;
+  Side        lower{}, upper{};  ///< unavailable for diagonal rejects
+};
+
 /// \brief Optional FP64 QRCP experiment. Supply paired, zero-based active IDs.
 /// \ingroup fac
 struct HoldTrace {
@@ -54,7 +97,8 @@ struct HoldTrace {
   IDs         rows, cols;           ///< paired requests in input coordinates
   bool        first_only  = false;  ///< release after one committed level
   std::size_t dense_bytes = 64u << 20;  ///< cap on matrix plus QRCP backup
-  std::vector<HoldAttempt> attempts;
+  std::vector<HoldAttempt>                 attempts;
+  std::function<void(const InverseEvent&)> observe;  ///< synchronous, optional
   IDs         row_ids, col_ids;  ///< surviving original IDs in Schur order
   std::size_t terminal_nnz = 0, rank = 0;
   double      qr_seconds = 0;
@@ -109,6 +153,33 @@ struct HoldTrace {
     p.build_inv();
     q.build_inv();
     return a.eligible = k;
+  }
+
+  // Read the same retained incidences as update_kappa, before a deferral
+  // moves them or the next candidate overwrites the current estimate.
+  template <class Perm, class CRS, class CCS, class Array, class Visit>
+  void emit(std::size_t position, std::size_t step, InverseEvent::Decision why,
+            double limit, const Perm& p, const Perm& q, const CRS& rows_in,
+            const CCS& cols_in, const Array& lower, const Array& upper,
+            bool mirror, Visit visit) const {
+    if (!observe) return;
+    auto pair = [&](std::size_t i, std::size_t ordinal) {
+      return InverseEvent::Pair{row_ids[p[i]], col_ids[q[i]],
+                                rows_in.nnz_in_row(p[i]),
+                                cols_in.nnz_in_col(q[i]), ordinal};
+    };
+    InverseEvent event{attempts.size() - 1, position, pair(position, step), why,
+                       limit};
+    if (why != InverseEvent::Decision::diagonal) {
+      event.lower.estimate = lower[step];
+      event.upper.estimate = upper[step];
+      visit([&](bool is_upper, std::size_t j, double entry) {
+        auto& side = is_upper ? event.upper : event.lower;
+        side.add(pair(j, j), entry, is_upper ? upper[j] : lower[j]);
+      });
+      if (mirror) event.lower = event.upper;
+    }
+    observe(event);
   }
 
   template <class I>
