@@ -35,6 +35,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include <numeric>
 #include <vector>
 
+#include "hif/alg/LoadDrop.hpp"
 #include "hif/utils/log.hpp"
 
 namespace hif {
@@ -64,6 +65,7 @@ struct HoldTrace {
   std::size_t terminal_nnz = 0, rank = 0;
   double      qr_seconds = 0;
   bool        entered    = false;
+  LoadDrop*   load       = nullptr;  ///< optional caller-owned L guard
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
   using Clock = std::chrono::steady_clock;
@@ -84,6 +86,7 @@ struct HoldTrace {
     init(rows, row_ids, held_r);
     init(cols, col_ids, held_c);
     attempts.clear();
+    if (load) load->reset(n);
     terminal_nnz = rank = 0;
     qr_seconds          = 0;
     entered             = false;
