@@ -85,8 +85,8 @@ def evaluate(case, n, d, work, arm):
     require(
         success == (float(rho) <= 1e-9) and (success or int(steps) == 300), "solve exit"
     )
-    passed = success and report["trial"]["rho"] <= 1e-9
-    accurate = max(report["vs_reference"].values()) <= 1e-3
+    passed = bool(success and report["trial"]["rho"] <= 1e-9)
+    accurate = bool(max(report["vs_reference"].values()) <= 1e-3)
     row = dict(
         arm=arm,
         steps=int(steps),
