@@ -131,3 +131,98 @@ The checker reconciles regular 60-application limit stops across the full
 stream, prints their count and exits with failure if any occurred. Settings
 with such stops have no solve-time ratio. Malformed records, breakdowns and
 other unexpected failures stop the checker immediately.
+
+## Offline single-exchange replay
+
+From the repository root, use a fresh output path and a single thread.
+The native bridge only accepts trusted inputs. The replay entry point has
+a separate limit of 65,536 active equations. It preserves the stock dense
+decision and rejects allocation of a dense FP64 pair above 64 MiB, including
+when the trace is null. The original calibration interface is unchanged.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 OMP_THREAD_LIMIT=1
+mkdir -p build-release
+g++ -std=c++17 -O2 -Wall -Wextra -fopenmp -fPIC -shared -Isrc bench/load/guard.cpp -o build-release/guard.so -lopenblas
+python bench/load/test_replay.py
+python bench/load/guard.py build-release/guard.so check
+(ulimit -v 2097152 && timeout 90 python bench/load/replay.py build-release/guard.so build-release/sample --side 160 --seed 57000)
+python bench/load/check_replay.py build-release/sample
+python bench/load/report.py build-release/sample
+```
+
+Replace `--side N` (interior five-point Dirichlet grid) with `--case DIR`
+for mixed inputs. Supply sorted zero-based square CSR with no explicit zeros
+as little-endian arrays `ptr.i64`, `col.i32`, `val.f64`, effective load
+`rhs.f64` and byte field tags `field.u8` in active order. Tags 0 through 4
+identify x vertex, x edge, y vertex, y edge and pressure. The supplied
+physical load gets a separate solve, outside the random twin comparison.
+
+Each invocation uses five PCG64 streams at consecutive seeds starting at
+the specified seed. They generate normalized absolute Gaussian magnitudes,
+two independent sign patterns, a blind sign vector and the event sample.
+The fourth setup probe alongside the twins and blind signs is normalized
+ones. Each event records the incoming signed pivot load, previous signed
+omissions and sums of absolute omissions at both destinations, after
+scaling, permutation and committed reductions. Signed and unsigned scores
+use identical forward propagation. Strictly positive omitted-minus-retained
+marginal cost predicts a swap. Ties retain. A whole-vector sign flip is an
+invalid wrong-load control.
+
+### Reading records.jsonl
+
+The first line pins the recipe and input hashes. Each following line covers
+one build. Target -3 runs the default numerical parameters, -2 runs active
+dropping without a trace, -1 traces the same stock decisions, and 0 scans
+eligible columns without editing. Active dropping sets both tolerances to
+0.01 and both fill multipliers to 3. Compare the three active no-edit paths
+on final maps, L pattern, levels, storage, rank, probe actions, solutions,
+exit flags and full residual histories. Treat missing `complete` as a partial
+run. Preserve stderr and the exit code on any error.
+
+A positive target indexes the scan starting at one, including attempts
+discarded before pivot fallback. All other indices into arrays start at zero.
+At most eight events are sampled uniformly without replacement, sorted
+before execution. Each fresh setup exchanges one smallest retained live L
+entry for the largest nonzero omitted live entry of at least half its
+magnitude. Equal magnitudes prefer lower local slots. The selected entry
+replaces the donor in place. All downstream work follows stock rules.
+The driver checks matching prefix events, previous Schur fingerprints and
+the stored pattern when the edited pass commits. The bridge uses native
+byte FNV-1a fingerprints, split into two halves, for Schur structure and
+structure plus values. Compare these within one ABI only. Pattern and map
+hashes use original active IDs. The legacy exchange gain aggregates all
+probes and is excluded from predictions.
+
+Each solve uses zero-start right GMRES(16), two orthogonalization passes
+and at most 96 factor applications. Verify the true residual at each step
+against a relative tolerance of 1e-10. Store the original RHS, first-cycle
+image columns and final iterate for scan and edits. Each common step has
+a squared residual difference (stock minus forced swap), its change since
+step one, and a separate image projector distance. Post-restart trajectories
+have different starting residuals. The checker uses pivoted thin QR and
+recomputes final residuals from the saved arrays. Times are seconds, RSS
+is cumulative KiB. Setup, diagnostic, verification, and application times
+are components of observed totals. Shared counterfactual labels do not
+measure the runtime of a deployed rule.
+
+The report displays forced swap and retain alongside actual, wrong,
+absolute, ones, blind and magnitude decisions. Step-four capture uses only
+common available pairs for every rule. Calls and failures use all matched
+opportunities, even when one arm stops before four. Failed solves count
+as 97 for the call contrast. To summarize one panel supply its eight output
+directories in fixed order with `--bootstrap-seed SEED`. Use separate
+invocations for distinct panels. Matrix means get equal weight and the
+10,000 resamples keep each matrix intact. The force row is descriptive.
+Inspect coverage and failures before interpreting thresholds. The report
+does not establish validity of the supplied discretization.
+
+The optional `--wide-products` switch accumulates the outer sparse
+products, trial update and residual subtraction in NumPy long double.
+It requires a wider mantissa than FP64. HIF inputs, factors, applications,
+Arnoldi vectors, small least squares and returned iterates stay FP64.
+This can change stopping steps on ill-conditioned systems. Choose one
+mode before evaluating a panel and use it on every arm. The checker
+reports native FP64 residuals that cross the stopping threshold on
+the saved scan and edit solutions. Both modes require the image minimum
+and verified residual to agree within 1e-10 absolute.

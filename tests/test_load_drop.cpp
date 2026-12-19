@@ -296,4 +296,37 @@ TEST(LoadDrop, CoefficientFloor) {
   EXPECT_EQ(g.passes.front().swaps, 0u);
   EXPECT_EQ(*M.prec(0).L_B.row_ind_cbegin(1), 2);
 }
+/// \brief Replay indexes the full stream and can override a negative score.
+TEST(LoadDrop, SingleReplay) {
+  std::ptrdiff_t ptr[]  = {0, 1, 2, 4, 7, 8, 9, 11, 14};
+  int            cols[] = {0, 1, 1, 2, 0, 1, 3, 4, 5, 5, 6, 4, 5, 7};
+  double         val[] = {1, 1, .11, 1, .09, .09, 1, 1, 1, .11, 1, .09, .09, 1};
+  Matrix         A(8, ptr, cols, val, true);
+  auto           opts = hif::DEFAULT_PARAMS;
+  opts.no_pre = opts.threads = 1;
+  opts.tau_L = opts.tau_U = .3;
+  hif::LoadDrop         g;
+  hif::LoadDrop::Replay replay;
+  hif::HoldTrace        t;
+  g.probes = {{1, 1, 0, 0, 1, -1, 0, 0}};
+  g.replay = &replay;
+  t.load   = &g;
+  Solver M;
+  for (unsigned target : {0u, 2u, 1u}) {
+    replay.target = target;
+    M.factorize(A, opts, 0, &t);
+    ASSERT_EQ(replay.events.size(), 2u);
+    EXPECT_EQ(g.passes.front().swaps, target ? 1u : 0u);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto& e = replay.events[i];
+      EXPECT_EQ(e.column, 4 * i + 1);
+      EXPECT_EQ(e.retained, 1u);
+      EXPECT_EQ(e.candidates, 2u);
+      EXPECT_DOUBLE_EQ(e.probes.front().in_mass, .09);
+      EXPECT_EQ(*M.prec(0).L_B.row_ind_cbegin(e.column),
+                4 * i + 2 + (target == i + 1));
+    }
+    if (target == 2) EXPECT_LT(g.passes.front().gain, 0.);
+  }
+}
 }  // namespace
