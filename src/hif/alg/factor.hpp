@@ -1296,6 +1296,9 @@ inline CsType level_factorize(
   const bool fill_stop =
       (size_type)std::ceil(nm * nm * opts.rho) <= dense_thres1;
   const bool size_stop = nm <= dense_thres2;
+#ifdef HIF_SCHUR_AUDIT
+  HIF_SCHUR_AUDIT(S, trace, forced || fill_stop || size_stop);
+#endif
   if (trace ? trace->dispatch(S.nnz(), dense_thres1, dense_thres2, forced,
                               fill_stop, size_stop)
             : (forced || fill_stop || size_stop)) {
