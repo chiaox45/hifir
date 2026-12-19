@@ -690,9 +690,13 @@ inline CsType pivot_level_factorize(
   dense_type      S_D;
   hif_assert(S_D.empty(), "fatal!");
 
-  if (post_flag < 0 ||
-      (size_type)std::ceil(nm * nm * opts.rho) <= dense_thres1 ||
-      nm <= dense_thres2 || !m) {
+  const bool forced = post_flag < 0 || !m;
+  const bool fill_stop =
+      (size_type)std::ceil(nm * nm * opts.rho) <= dense_thres1;
+  const bool size_stop = nm <= dense_thres2;
+  if (trace ? trace->dispatch(S.nnz(), dense_thres1, dense_thres2, forced,
+                              fill_stop, size_stop)
+            : (forced || fill_stop || size_stop)) {
     if (trace) trace->budget(nm, S.nnz());
     S_D = dense_type::from_sparse(S);
     if (hif_verbose(INFO, opts))

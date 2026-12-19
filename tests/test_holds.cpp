@@ -205,3 +205,15 @@ TEST(Holds, Matching) {
   M.solve(b, x);
   for (int i = 0; i < 4; ++i) EXPECT_NEAR(x[cols[i]], 1 / val[i], 1e-12);
 }
+
+/// \brief A size policy may defer QR, but cannot suppress safety stops.
+TEST(Holds, Dispatch) {
+  hif::HoldTrace t;
+  t.attempts.push_back({1, 10, 0, 10, 10, false});
+  EXPECT_TRUE(t.dispatch(20, 3, 20, false, false, true));
+  t.size_policy = [](const hif::HoldAttempt&, std::size_t) { return false; };
+  EXPECT_FALSE(t.dispatch(20, 3, 20, false, false, true));
+  EXPECT_TRUE(t.dispatch(20, 3, 20, false, true, true));
+  EXPECT_TRUE(t.attempts.back().size_stop && t.attempts.back().fill_stop);
+  EXPECT_TRUE(t.dispatch(20, 3, 1, true, false, false));
+}
