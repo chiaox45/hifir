@@ -130,6 +130,9 @@ class QRCP {
     value_type lwork;
     lapack_kernel::geqp3(_mat.nrows(), _mat.ncols(), _mat.data(), _mat.nrows(),
                          _jpvt.data(), _tau.data(), &lwork, -1, nullptr);
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(workspace(abs(lwork)));
+#endif
     _work.resize((size_type)abs(lwork));
 
     // allocate space for complex arith

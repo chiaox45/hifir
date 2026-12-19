@@ -588,6 +588,9 @@ inline CsType level_factorize(
   const size_type cur_level = precs.size() + 1;
 
   // build counterpart type
+#ifdef HIF_ALLOCATION_AUDIT
+  HIF_ALLOCATION_AUDIT(begin(A, cur_level, false, HIF_RESERVE_FAC));
+#endif
   other_type A_counterpart(A);
   double     pat_symm_ratio(-1);
   bool       do_symm_pre(IsSymm);
@@ -719,6 +722,9 @@ inline CsType level_factorize(
   do {
     const size_type rsv_fac =
         HIF_RESERVE_FAC <= 0 ? std::ceil(opts.alpha_U) : HIF_RESERVE_FAC;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(reserve("U", rsv_fac, U.vals().capacity(), &U.vals()));
+#endif
     U.reserve(A.nnz() * rsv_fac);
     hif_error_if(
         U.col_ind().status() == DATA_UNDEF || U.vals().status() == DATA_UNDEF,
@@ -733,6 +739,9 @@ inline CsType level_factorize(
   do {
     const size_type rsv_fac =
         HIF_RESERVE_FAC <= 0 ? std::ceil(opts.alpha_L) : HIF_RESERVE_FAC;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(reserve("L", rsv_fac, U.vals().capacity(), &L.vals()));
+#endif
     L.reserve(A.nnz() * rsv_fac);
     hif_error_if(
         L.row_ind().status() == DATA_UNDEF || L.vals().status() == DATA_UNDEF,
@@ -808,12 +817,30 @@ inline CsType level_factorize(
   auto* load = trace ? trace->load : nullptr;
   if (load) load->begin(trace->attempts.size() - 1, m, s, p);
   Crout step;
+  using Decision = InverseEvent::Decision;
+  auto observe   = [&](Decision why) {
+    if constexpr (std::is_same_v<value_type, double>) {
+      if (trace)
+        trace->emit(step.deferred_step(), step, why, kappa, p, q, A_crs, A_ccs,
+                      kappa_l, kappa_ut, IsSymm, [&](auto add) {
+                      auto scan = [&](bool upper, const auto& T,
+                                      const auto& list, const auto& start) {
+                        for (auto j = list[step.deferred_step()];
+                             j != index_type(-1); j = list[j])
+                          add(upper, j, *(T.val_cbegin(j) + start[j]));
+                      };
+                      scan(true, U, U_list, U_start);
+                      if (!IsSymm) scan(false, L, L_list, L_start);
+                    });
+    }
+  };
   for (; step < m; ++step) {
     // first check diagonal
     bool            pvt         = is_bad_diag(d[step.deferred_step()]);
     const size_type m_prev      = m;
     const size_type defers_prev = step.defers();
     info_counter[0] += pvt;
+    const bool diagonal = pvt;
 
     Crout_info(" Crout step %zd, leading block size %zd", step, m);
 
@@ -830,6 +857,9 @@ inline CsType level_factorize(
       pvt = std::abs(kappa_ut[step]) > kappa || std::abs(kappa_l[step]) > kappa;
       info_counter[1] += pvt;
     }
+
+    observe(diagonal ? Decision::diagonal
+                     : (pvt ? Decision::inverse : Decision::accepted));
 
     // handle defer
     if (pvt) {
@@ -856,6 +886,7 @@ inline CsType level_factorize(
         }
         pvt = is_bad_diag(d[step.deferred_step()]);
         if (pvt) {
+          observe(Decision::diagonal);
           ++info_counter[0];
           continue;
         }
@@ -869,9 +900,11 @@ inline CsType level_factorize(
         pvt =
             std::abs(kappa_ut[step]) > kappa || std::abs(kappa_l[step]) > kappa;
         if (pvt) {
+          observe(Decision::inverse);
           ++info_counter[1];
           continue;
         }
+        observe(Decision::accepted);
         break;
       }  // while
       if (m == step) break;  // break for
@@ -1150,6 +1183,10 @@ inline CsType level_factorize(
     do {
       DefaultTimer timer2;
       timer2.start();
+#ifdef HIF_ALLOCATION_AUDIT
+      HIF_ALLOCATION_AUDIT(
+          split(L_nnz, U_nnz, L.vals().capacity(), U.vals().capacity()));
+#endif
       auto L_E = L.template split_crs<true>(m, L_start);
       L_B      = L.template split<false>(m, L_start);
       L.destroy();
@@ -1247,6 +1284,9 @@ inline CsType level_factorize(
   if (load) load->finish(m, p, trace->row_ids);
   if (trace) trace->commit(m, p, q);
 
+#ifdef HIF_ALLOCATION_AUDIT
+  HIF_ALLOCATION_AUDIT(commit(m, S.nnz(), p, q));
+#endif
   // test H version
   const size_type nm = n - m;
   dense_type      S_D;
@@ -1259,6 +1299,9 @@ inline CsType level_factorize(
   if (trace ? trace->dispatch(S.nnz(), dense_thres1, dense_thres2, forced,
                               fill_stop, size_stop)
             : (forced || fill_stop || size_stop)) {
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(dense(nm));
+#endif
     if (trace) trace->budget(nm, S.nnz());
     S_D = dense_type::from_sparse(S);
     if (hif_verbose(INFO, opts))
@@ -1280,6 +1323,9 @@ inline CsType level_factorize(
     }
   }
 
+#ifdef HIF_ALLOCATION_AUDIT
+  HIF_ALLOCATION_AUDIT(extract(S_D.nrows()));
+#endif
   ccs_type E, F;
 
   if (input_type::ROW_MAJOR) {
@@ -1309,6 +1355,9 @@ inline CsType level_factorize(
   // if dense is not empty, then push it back
   if (!S_D.empty()) {
     auto& last_level = precs.back().dense_solver;
+#ifdef HIF_ALLOCATION_AUDIT
+    HIF_ALLOCATION_AUDIT(backup(S_D.nrows()));
+#endif
     last_level.set_matrix(std::move(S_D));
     if (trace) trace->enter(last_level.mat().nrows());
     last_level.factorize(opts);

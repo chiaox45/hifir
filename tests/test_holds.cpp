@@ -31,6 +31,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include "common.hpp"
 #include "hifir.hpp"
 
+// Include the research driver after common.hpp configures HIF_THROW.
+#include "../research/inverse/Nodal.hpp"
+
 namespace {
 using Solver = hif::DefaultHIF;
 using Matrix = Solver::crs_type;
@@ -60,8 +63,25 @@ TEST(Holds, Retry) {
     hif::HoldTrace trace;
     trace.rows = trace.cols = {210};
     trace.first_only        = first;
-    Solver M;
+    Solver                                      M;
+    std::vector<std::vector<hif::InverseEvent>> events(3);
+    trace.observe = [&](const auto& e) { events.at(e.attempt).push_back(e); };
     M.factorize(A, opts, 0, &trace);
+    for (std::size_t j = 0; j < 3; ++j) {
+      ASSERT_EQ(events[j].size(), trace.attempts.at(j).eligible);
+      std::size_t accepted = 0;
+      for (const auto& e : events[j]) {
+        EXPECT_EQ(e.candidate.step, accepted);
+        if (e.decision == hif::InverseEvent::Decision::accepted) ++accepted;
+      }
+      EXPECT_EQ(accepted, trace.attempts[j].accepted);
+    }
+    for (std::size_t j = 0; j < 120; ++j) {
+      EXPECT_EQ(events[1][j].candidate.row, std::size_t(M.prec(0).p[j]));
+      EXPECT_EQ(events[1][j].candidate.col, std::size_t(M.prec(0).q[j]));
+    }
+    EXPECT_EQ(events[2].front().candidate.row, first ? 210u : 120u);
+
     for (auto a : trace.attempts)
       printf(
           "L%zu pivot%d retry%d n%zu pre%zu eligible%zu acc%zu diag%zu inv%zu "
@@ -180,6 +200,192 @@ TEST(Holds, TwoEliminations) {
       EXPECT_EQ(t.row_ids, t.rows);
       EXPECT_EQ(t.col_ids, t.cols);
       EXPECT_EQ(M.prec(1).dense_solver.mat_backup()(0, 0), 1.);
+    }
+  }
+}
+
+/// \brief Reconstruct both signed estimates from known triangular entries.
+/// Consecutive rejects share a step, but must have distinct active IDs.
+TEST(Holds, SignedPrefix) {
+  using Event    = hif::InverseEvent;
+  using Decision = Event::Decision;
+  for (bool transpose : {false, true}) {
+    std::vector<std::ptrdiff_t> ptr{0};
+    std::vector<int>            col;
+    std::vector<double>         val;
+    for (int i = 0; i < 9; ++i) {
+      for (int j = 0; j < 9; ++j) {
+        const int r = transpose ? j : i, c = transpose ? i : j;
+        double    x = r == c ? (r == 5 ? .1 : 1.) : 0.;
+        if (r == 0 && c == 2) x = 4;
+        if (r == 1 && c == 3) x = -4;
+        if (r < 2 && c == 4) x = r ? -3 : 3;
+        if (r == 4 && c == 6) x = 2;
+        if (r == 6 && c == 7) x = 1;
+        if (!x) continue;
+        col.push_back(j);
+        val.push_back(x);
+      }
+      ptr.push_back(col.size());
+    }
+    Matrix A(9, ptr.data(), col.data(), val.data(), true);
+    for (auto mode : {HIF_PIVOTING_OFF, HIF_PIVOTING_ON}) {
+      auto opts    = hif::DEFAULT_PARAMS;
+      opts.no_pre  = 1;
+      opts.threads = 1;
+      opts.pivot   = mode;
+      opts.gamma   = .1;
+      Solver             M, plain;
+      hif::HoldTrace     t;
+      std::vector<Event> events;
+      t.observe = [&](const Event& e) { events.push_back(e); };
+      M.factorize(A, opts, 0, &t);
+      plain.factorize(A, opts);
+      ASSERT_EQ(events.size(), 9u);
+      ASSERT_EQ(t.attempts.size(), 1u);
+      EXPECT_EQ(t.attempts[0].inverse, 3u);
+      EXPECT_EQ(t.attempts[0].diagonal, 1u);
+      EXPECT_EQ(t.attempts[0].swaps, 0u);
+      EXPECT_EQ(plain.nnz(), M.nnz());
+      hif::Array<double> b(9, 1.), x(9), y(9);
+      plain.solve(b, x);
+      M.solve(b, y);
+      const double expected[] = {1, 1, -5, 5, 1, 0, -3, 4, 1};
+      for (std::size_t i = 0; i < 9; ++i) {
+        EXPECT_EQ(x[i], y[i]);
+        const auto& e = events[i];
+        EXPECT_EQ(e.position, i);
+        EXPECT_EQ(e.candidate.row, i);
+        EXPECT_EQ(e.candidate.col, i);
+        EXPECT_EQ(e.decision,
+                  i == 5 ? Decision::diagonal
+                         : (std::abs(expected[i]) > 3 ? Decision::inverse
+                                                      : Decision::accepted));
+        const auto& side = transpose ? e.lower : e.upper;
+        EXPECT_EQ(side.estimate, expected[i]);
+        EXPECT_EQ((transpose ? e.upper : e.lower).estimate, i == 5 ? 0. : 1.);
+        if (i == 4) {
+          EXPECT_EQ(side.count, 2u);
+          EXPECT_EQ(side.sum, 0.);
+          EXPECT_EQ(side.absolute_sum, 6.);
+          EXPECT_EQ(side.source.row, 0u);
+          EXPECT_EQ(side.product, 3.);
+        }
+        if (i == 7) {
+          EXPECT_EQ(side.product, -3.);
+          EXPECT_EQ(side.previous, -3.);
+          EXPECT_EQ(side.source.step, 3u);
+          EXPECT_EQ(side.source.row, 6u);
+          EXPECT_EQ(side.source.col, 6u);
+          EXPECT_EQ(side.source.row_nnz, 2u);
+          EXPECT_EQ(side.source.col_nnz, 2u);
+        }
+      }
+    }
+  }
+}
+
+/// \brief A source, stage, degree or local feature mismatch removes support.
+TEST(Holds, PrefixControls) {
+  using Matcher = hif::research::MatchedPrefix;
+  using Event   = hif::InverseEvent;
+  Matcher       m;
+  Matcher::Mask rows(100), cols(100);
+  cols[1] = 1;
+  Event e{0, 70, {70, 70, 5, 7, 60}, Event::Decision::inverse, 3};
+  e.upper.estimate = -5;
+  e.upper.add({1, 1, 6, 8, 30}, 4, 1);
+  e.lower.estimate = 1;
+  m.add(e, 100, rows, cols);
+  e.decision = Event::Decision::accepted;
+  e.upper    = {-2};
+  e.upper.add({2, 2, 6, 8, 30}, 1, 1);
+  std::size_t matched;
+  e.upper.source.col_nnz = 7;
+  m.add(e, 100, rows, cols);
+  e.upper.source.col_nnz = 8;
+  e.position             = 80;
+  m.add(e, 100, rows, cols);
+  e.position          = 71;
+  e.upper.source.step = 29;
+  m.add(e, 100, rows, cols);
+  e.upper.source.step = 30;
+  cols[70]            = 1;
+  m.add(e, 100, rows, cols);
+  cols[70] = 0;
+  EXPECT_THROW(m.difference(0, matched), std::runtime_error);
+  m.add(e, 100, rows, cols);
+  EXPECT_EQ(m.difference(0, matched), 1.);
+  EXPECT_EQ(matched, 1u);
+  e.upper.source.col = 1;
+  m.add(e, 100, rows, cols);
+  EXPECT_EQ(m.difference(0, matched), .5);
+  EXPECT_EQ(matched, 1u);
+  EXPECT_FALSE(hif::research::thin_simplex(2, 1, std::sqrt(2.)));
+  EXPECT_TRUE(hif::research::thin_simplex(3, -.01, 1));
+  EXPECT_TRUE(hif::research::thin_simplex(3, -10, 10));
+  EXPECT_THROW(hif::research::thin_simplex(3, 0, 1), std::runtime_error);
+}
+
+/// \brief Test assembly and cell marks on small synthetic simplices.
+TEST(Holds, Nodal) {
+  using Mesh  = hif::research::Nodal;
+  using Shape = Mesh::Shape;
+  for (int d : {2, 3}) {
+    constexpr int w           = 8;
+    const int     n           = w * w * (d == 2 ? 1 : w);
+    std::size_t   regular_nnz = 0;
+    for (auto variant : {Shape::regular, Shape::irregular, Shape::thin}) {
+      Mesh mesh(d, w, 35, variant);
+      EXPECT_NEAR(mesh.volume, std::pow(w + 1, d), 1e-9);
+      EXPECT_EQ(mesh.cells,
+                std::size_t(w + 1) * (w + 1) * (d == 2 ? 2 : 6 * (w + 1)));
+      EXPECT_EQ(mesh.marked.size(), std::size_t(n));
+      EXPECT_EQ(mesh.thin_cells > 0, variant == Shape::thin);
+      ASSERT_EQ(mesh.shifted.size(), std::size_t(n));
+      // The eligible centers are at x=2 and y (and z) in {2,8}.
+      for (int i = 0; i < n; ++i) {
+        const bool moved = variant == Shape::thin && i % w == 1 &&
+                           (i / w % w == 1 || i / w % w == 7) &&
+                           (d == 2 || i / (w * w) == 1 || i / (w * w) == 7);
+        EXPECT_EQ(mesh.shifted[i], moved);
+        if (moved) {
+          EXPECT_TRUE(mesh.marked[i]);
+          EXPECT_TRUE(mesh.marked[i + 1]);
+        }
+      }
+      EXPECT_EQ(std::count(mesh.marked.begin(), mesh.marked.end(), 1) > 0,
+                variant == Shape::thin);
+      if (variant == Shape::regular)
+        regular_nnz = mesh.col.size();
+      else
+        EXPECT_GT(mesh.col.size(), regular_nnz);
+      for (int i = 0; i < n; ++i) {
+        bool interior = true;
+        for (int k = 0, j = i; k < d; ++k, j /= w)
+          interior &= (j % w != 0 && j % w != w - 1);
+        double sum = 0, diag = 0;
+        int    last = -1;
+        for (auto j = mesh.ptr[i]; j < mesh.ptr[i + 1]; ++j) {
+          int col = mesh.col[j];
+          ASSERT_GT(col, last);
+          ASSERT_LT(col, n);
+          last         = col;
+          auto a       = mesh.col.begin() + mesh.ptr[col],
+               b       = mesh.col.begin() + mesh.ptr[col + 1];
+          auto reverse = std::find(a, b, i);
+          ASSERT_NE(reverse, b);
+          EXPECT_EQ(mesh.val[j], mesh.val[reverse - mesh.col.begin()]);
+          sum += mesh.val[j];
+          if (col == i)
+            diag = mesh.val[j];
+          else if (variant == Shape::regular)
+            EXPECT_NEAR(mesh.val[j], -1, 1e-12);
+        }
+        EXPECT_GT(diag, 0.);
+        if (variant == Shape::regular) EXPECT_NEAR(diag, 2 * d, 1e-12);
+        if (interior) EXPECT_NEAR(sum, 0., 1e-11);
+      }
     }
   }
 }
