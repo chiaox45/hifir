@@ -68,9 +68,28 @@ struct LoadDrop {
   };
   std::vector<Pass> passes;
 
+  /// \brief Offline single-exchange experiment, independent of guard gains.
+  /// \ingroup fac
+  struct Replay {
+    /// \brief Probe state just before a possible exchange.
+    struct Probe {
+      double y, out_debt, in_debt, out_mass, in_mass;
+    };
+    /// \brief One eligible column on the current prefix.
+    struct Event {
+      Size   attempt, slot, column, pivot, out, in, retained, candidates;
+      double out_value, in_value, threshold;
+      std::vector<Probe> probes;
+    };
+    Size target =
+        0;  ///< zero scans stock, positive selects one one-based event
+    std::vector<Event> events;  ///< includes discarded attempts
+  };
+  Replay* replay = nullptr;  ///< optional caller-owned replay, replaces guard
+
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
   struct State {
-    Vector b, y, debt;
+    Vector b, y, debt, mass;
   };
   std::vector<State>         state;
   std::vector<Size>          candidates, added, removed;
@@ -78,13 +97,17 @@ struct LoadDrop {
 
   void reset(Size n) {
     hif_error_if(probes.empty(), "supply at least one setup load");
+    if (replay) {
+      hif_error_if(absolute, "replay records both accounts in signed mode");
+      replay->events.clear();
+    }
     passes.clear();
     state.clear();
     for (const auto& b : probes) {
       hif_error_if(b.size() != n, "wrong setup load dimension");
       for (double x : b)
         hif_error_if(!std::isfinite(x), "nonfinite setup load");
-      state.push_back({b, {}, {}});
+      state.push_back({b, {}, {}, {}});
     }
   }
 
@@ -100,6 +123,7 @@ struct LoadDrop {
     for (auto& w : state) {
       w.y.resize(m);
       w.debt.assign(m, 0);
+      if (replay) w.mass.assign(m, 0);
       for (Size i = 0; i < m; ++i) w.y[i] = s[p[i]] * w.b[p[i]];
     }
   }
@@ -155,11 +179,39 @@ struct LoadDrop {
       for (auto i : candidates) {
         if (kept[i] || v[i] == 0 || std::abs(v[i]) < .5 * std::abs(v[out]))
           continue;
+        if (replay) {
+          if (in == kept.size() || std::abs(v[i]) > std::abs(v[in]) ||
+              (std::abs(v[i]) == std::abs(v[in]) && i < in))
+            in = i;
+          continue;
+        }
         const double benefit = score(i);
         if (benefit > best || (benefit == best && benefit > cost && i < in)) {
           best = benefit;
           in   = i;
         }
+      }
+      if (replay && in != kept.size()) {
+        auto& events = replay->events;
+        events.push_back({a.attempt,
+                          j,
+                          column,
+                          rows[P[j]],
+                          rows[P[out]],
+                          rows[P[in]],
+                          count,
+                          candidates.size(),
+                          v[out],
+                          v[in],
+                          threshold,
+                          {}});
+        for (const auto& w : state)
+          events.back().probes.push_back(
+              {w.y[j], w.debt[out], w.debt[in], w.mass[out], w.mass[in]});
+        if (events.size() == replay->target)
+          best = score(in);
+        else
+          in = kept.size();
       }
       if (in != kept.size()) {
         kept[out]       = 0;
@@ -183,6 +235,7 @@ struct LoadDrop {
         } else {
           const double x = action(w, i);
           w.debt[i] += x;
+          if (replay) w.mass[i] += std::abs(x);
           a.omitted_l1 += std::abs(x);
         }
       }

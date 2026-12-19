@@ -42,23 +42,23 @@ def bridge(path):
 
 
 @contextmanager
-def build(lib, a, setting, directions, absolute):
+def build(lib, a, setting, directions, absolute, *, target=None):
     ptr = np.ascontiguousarray(a.indptr, dtype=np.intp)
     col = np.ascontiguousarray(a.indices, dtype=np.int32)
     probes = np.ascontiguousarray(directions, dtype=np.float64).ravel()
     n = a.shape[0]
     if probes.size != len(directions) * n or a.shape != (n, n):
         raise ValueError("invalid input dimensions")
-    handle = lib.load_build(
-        n,
-        ptr.ctypes.data,
-        col.ctypes.data,
-        a.data,
-        *setting,
-        len(directions),
-        probes,
-        absolute,
-    )
+    args = n, ptr.ctypes.data, col.ctypes.data, a.data
+    if target is None:
+        handle = lib.load_build(*args, *setting, len(directions), probes, absolute)
+    else:
+        if len(directions) != 4 or not 0 < n <= 65536:
+            raise ValueError("invalid replay dimensions")
+        argspec = lib.load_build.argtypes
+        lib.replay_build.argtypes = [*argspec[:4], argspec[7], ct.c_int]
+        lib.replay_build.restype = ct.c_void_p
+        handle = lib.replay_build(*args, probes, target)
     if not handle:
         raise RuntimeError("factorization failed")
 
@@ -76,8 +76,9 @@ def build(lib, a, setting, directions, absolute):
         lib.load_free(handle)
 
 
-def inspect(lib, handle):
-    data = {k: [] for k in SCHEMA}
+def inspect(lib, handle, extra=None):
+    schema = {**SCHEMA, **(extra or {})}
+    data = {k: [] for k in schema}
     pattern, errors = set(), []
 
     @EMIT
@@ -88,7 +89,10 @@ def inspect(lib, handle):
                 level = len(data["level"])
                 pattern.update((level, int(x)) for x in values[:count])
             else:
-                fields = SCHEMA[name].split()
+                if schema[name] is None:
+                    data[name].append(np.ctypeslib.as_array(values, shape=(count,)).copy())
+                    return
+                fields = schema[name].split()
                 data[name].append(dict(zip(fields, values[:count], strict=True)))
         except (ValueError, KeyError, TypeError, MemoryError) as error:
             errors.append(str(error))
