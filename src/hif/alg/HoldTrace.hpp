@@ -38,6 +38,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #include <type_traits>
 #include <vector>
 
+#include "hif/alg/LoadDrop.hpp"
 #include "hif/utils/log.hpp"
 
 namespace hif {
@@ -47,7 +48,9 @@ struct HoldAttempt {
   std::size_t level, incoming, planned, preprocessed, eligible;
   bool        pivot, retry = false;
   std::size_t accepted = 0, diagonal = 0, inverse = 0, swaps = 0, committed = 0;
-  double      seconds = 0, schur = 0;
+  std::size_t slots = 0, fill_limit = 0, size_limit = 0;
+  bool   forced = false, fill_stop = false, size_stop = false, dense = false;
+  double seconds = 0, schur = 0;
 };
 
 /// \brief One decision in the original active coordinates
@@ -94,6 +97,9 @@ struct InverseEvent {
 /// \ingroup fac
 struct HoldTrace {
   using IDs = std::vector<std::size_t>;
+  /// \brief Optional size decision for research runs after a committed level.
+  /// Forced stops, fill stops and the allocation budget remain binding.
+  bool (*size_policy)(const HoldAttempt&, std::size_t) = nullptr;
   IDs         rows, cols;           ///< paired requests in input coordinates
   bool        first_only  = false;  ///< release after one committed level
   std::size_t dense_bytes = 64u << 20;  ///< cap on matrix plus QRCP backup
@@ -103,6 +109,7 @@ struct HoldTrace {
   std::size_t terminal_nnz = 0, rank = 0;
   double      qr_seconds = 0;
   bool        entered    = false;
+  LoadDrop*   load       = nullptr;  ///< optional caller-owned L guard
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
   using Clock = std::chrono::steady_clock;
@@ -123,6 +130,7 @@ struct HoldTrace {
     init(rows, row_ids, held_r);
     init(cols, col_ids, held_c);
     attempts.clear();
+    if (load) load->reset(n);
     terminal_nnz = rank = 0;
     qr_seconds          = 0;
     entered             = false;
@@ -198,7 +206,7 @@ struct HoldTrace {
 
   template <class Perm>
   void commit(std::size_t m, const Perm& p, const Perm& q) {
-    auto& a      = attempts.back();
+    auto& a = attempts.back();
 #  ifdef HIF_ALLOCATION_AUDIT
     HIF_ALLOCATION_AUDIT(maps(m, row_ids.size(), col_ids.size()));
 #  endif
@@ -219,6 +227,23 @@ struct HoldTrace {
     };
     advance(row_ids, p, held_r);
     advance(col_ids, q, held_c);
+  }
+
+  /// \brief Record overlapping reasons and optionally replace only the size
+  /// test.
+  bool dispatch(std::size_t slots, std::size_t fill_limit,
+                std::size_t size_limit, bool forced, bool fill_stop,
+                bool size_stop) {
+    auto& a      = attempts.back();
+    a.slots      = slots;
+    a.fill_limit = fill_limit;
+    a.size_limit = size_limit;
+    a.forced     = forced;
+    a.fill_stop  = fill_stop;
+    a.size_stop  = size_stop;
+    a.dense      = forced || fill_stop ||
+              (size_policy ? size_policy(a, dense_bytes) : size_stop);
+    return a.dense;
   }
 
   void budget(std::size_t n, std::size_t nnz) {

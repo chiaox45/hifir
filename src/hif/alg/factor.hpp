@@ -814,6 +814,8 @@ inline CsType level_factorize(
   index_type info_counter[] = {0, 0, 0, 0, 0, 0, 0};
 
   if (hif_verbose(INFO, opts)) hif_info("start Crout update...");
+  auto* load = trace ? trace->load : nullptr;
+  if (load) load->begin(trace->attempts.size() - 1, m, s, p);
   Crout step;
   using Decision = InverseEvent::Decision;
   auto observe   = [&](Decision why) {
@@ -991,6 +993,7 @@ inline CsType level_factorize(
     Crout_info("  ut sizes before/after dropping %zd/%zd, drops=%zd",
                ori_ut_size, ut.size(), ori_ut_size - ut.size());
 
+    if (load) load->capture(l);
     // apply numerical dropping on L
     apply_num_dropping(tau_L, std::abs(k_l) * kappa_d, l);
 
@@ -1022,6 +1025,12 @@ inline CsType level_factorize(
       apply_space_dropping(col_sizes[q[step]], alpha_L, l);
       info_counter[4] += n_l - l.size();
 #endif  // HIF_DISABLE_SPACE_DROP
+      if constexpr (std::is_same_v<value_type, double>) {
+        if (load)
+          load->select(step.deferred_step(), l,
+                       tau_L / (std::abs(k_l) * kappa_d), P, trace->row_ids,
+                       trace->col_ids[q[step]]);
+      }
       info_counter[6] += ori_l_size - l.size();
       l.sort_indices();
       Crout_info("  l sizes before/after dropping %zd/%zd, drops=%zd",
@@ -1087,6 +1096,7 @@ inline CsType level_factorize(
       hif_info(
           "directly return the input for pivoting factorization due to "
           "too-many dynamic deferrals...");
+    if (load) load->finish(0, p, trace->row_ids);
     if (trace) trace->finish(true);
     return A;
   }
@@ -1271,6 +1281,7 @@ inline CsType level_factorize(
         S.nnz(), L_nnz, L_B.nnz(), U_nnz, U_B.nnz(), dense_thres1,
         dense_thres2);
 
+  if (load) load->finish(m, p, trace->row_ids);
   if (trace) trace->commit(m, p, q);
 
 #ifdef HIF_ALLOCATION_AUDIT
@@ -1281,11 +1292,13 @@ inline CsType level_factorize(
   dense_type      S_D;
   hif_assert(S_D.empty(), "fatal!");
 
-  if ((post_flag < 0 && opts.pivot != PIVOTING_AUTO) ||
-      (size_type)std::ceil(nm * nm * opts.rho) <= dense_thres1 ||
-      nm <= dense_thres2 || !m) {
-    // NOTE: if pivoting is auto, then we try to compute the Schur using the
-    // pivoting kernel.
+  const bool forced = (post_flag < 0 && opts.pivot != PIVOTING_AUTO) || !m;
+  const bool fill_stop =
+      (size_type)std::ceil(nm * nm * opts.rho) <= dense_thres1;
+  const bool size_stop = nm <= dense_thres2;
+  if (trace ? trace->dispatch(S.nnz(), dense_thres1, dense_thres2, forced,
+                              fill_stop, size_stop)
+            : (forced || fill_stop || size_stop)) {
 #ifdef HIF_ALLOCATION_AUDIT
     HIF_ALLOCATION_AUDIT(dense(nm));
 #endif
@@ -1372,6 +1385,9 @@ inline CsType level_factorize(
 
   if (trace) trace->finish(false);
   if (precs.back().is_last_level()) return input_type();
+  if constexpr (std::is_same_v<value_type, double>) {
+    if (load) load->reduce(precs.back());
+  }
   return input_type(S);
 }
 
