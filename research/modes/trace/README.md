@@ -34,8 +34,9 @@ done
 python3 -B "$t/decisions.py" 72 150
 ```
 
-* The base is PR #14. Only the capture utility under research/schur from
-  PR #13 is imported on top of that tree. Keep the order overlay from #14.
+* Start with PR #14 and keep its order overlay. Import only
+  `research/schur` from [PR #12](https://github.com/chiaox45/hifir/pull/12)
+  at `a432aec` for Schur capture.
 * reuse.py regenerates unpinned B inputs and evaluates archived cycle
   endpoints against the existing discrete references. locator.py forms
   restricted pressure actions by velocity solves, retaining the selected

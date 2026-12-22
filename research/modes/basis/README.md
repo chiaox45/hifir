@@ -12,8 +12,9 @@ The input assets are access controlled. Never upload them to this repo.
 
 From the repository, set PHASE_V to the verified full-pressure solver
 archive and FREEZE to the verified signed controls directory. The base
-is PR #14, with the capture dependency from #13 and only the graph
-selector module from #16.
+is PR #14. Use `research/schur` from
+[PR #12](https://github.com/chiaox45/hifir/pull/12) at `a432aec` for
+Schur capture and only the graph selector module from #16.
 
 ```sh
 set -eu
