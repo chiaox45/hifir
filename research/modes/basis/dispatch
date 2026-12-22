@@ -1,0 +1,15 @@
+set -eu
+test -s calibration.json
+sha256sum --quiet -c before.sha256
+case=$1
+case $case in
+ *-K) arms="B R";;
+ *-A) arms="R S";;
+esac
+for order in stock auto;do
+ for arm in $arms;do
+  if ! test -d "$case/$arm-$order-nat";then
+    bash execute "$case:$arm:$order:nat" || echo "ERROR $case $arm $order"
+  fi
+ done
+done

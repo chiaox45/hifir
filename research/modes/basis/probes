@@ -1,0 +1,14 @@
+set -eu
+# Stock-only diagnostic. No new stock GMRES trajectories.
+sed 's/if(std::getenv("CALIBRATE")){/if(std::getenv("CALIBRATE")){/;s/}else run(dir.filename().string(),false,3);/}else run(dir.filename().string(),false,0);/' probe1/research/replay/stock.cpp > probe1/research/replay/stock-actions.cpp
+g++ -std=c++17 -O2 -DNDEBUG -fopenmp -Iprobe1/src -Isrc -Iresearch probe1/research/replay/stock-actions.cpp -lopenblas -o probe1/actions
+root=$PWD
+for p in {72,150}-{1,1000,10000}-A;do
+ for order in stock auto;do
+   if [[ "$p-$order" == 150-10000-A-stock ]];then continue;fi
+   dest="$p/B-$order-nat"
+   mkdir "$dest"
+   (cd "$dest"; /usr/bin/time -v -o timing "$root/probe1/actions" "$root/$p/B" trace "$order" >log 2>audit; echo done > complete)
+   echo "$dest"
+ done
+done
