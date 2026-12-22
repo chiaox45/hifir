@@ -64,7 +64,9 @@ double norm(const Vec& v) {
 }
 
 // Apply the same fixed right inverse to each basis vector and cycle update.
-bool solve(const Matrix& A, const hif::DefaultHIF& G, const Vec& b, Vec& x) {
+template <class Inverse, class Observer>
+bool solve(const Matrix& A, const Inverse& G, const Vec& b, Vec& x,
+           Observer observe) {
   const auto   n     = b.size();
   const double scale = norm(b);
   require(scale > 0, "zero load");
@@ -79,7 +81,7 @@ bool solve(const Matrix& A, const hif::DefaultHIF& G, const Vec& b, Vec& x) {
                        y[restart + 1] = {norm(r)};
     for (size_t i = 0; i < n; ++i) q[0][i] = r[i] / y[0];
     int k = 0;
-    for (int j = 0; j < restart; ++j) {
+    for (int j = 0; j < restart && steps < limit; ++j) {
       G.solve(q[j], z);
       ++calls;
       A.multiply(z, w);
@@ -123,6 +125,7 @@ bool solve(const Matrix& A, const hif::DefaultHIF& G, const Vec& b, Vec& x) {
     for (size_t i = 0; i < n; ++i) r[i] = b[i] - r[i];
     const double rel = norm(r) / scale;
     std::cout << "true " << steps << " " << calls << " " << rel << "\n";
+    observe(steps, x);
     if (rel <= tol) return true;
   }
   return false;
@@ -201,7 +204,7 @@ int main(int argc, char** argv) try {
             << std::endl;
   audit.solve(n);
   start   = Clock::now();
-  bool ok = solve(A, G, b, x);
+  bool ok = solve(A, G, b, x, [](int, const Vec&) {});
   std::cout << "solve " << ok << " "
             << std::chrono::duration<double>(Clock::now() - start).count()
             << std::endl;

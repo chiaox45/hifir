@@ -79,19 +79,29 @@ def run(args):
             cells=ops[2],
             fixed=ops[3],
             ids=ids,
-            pin=-1 if args.poisson else args.pin,
+            pin=-1 if args.poisson or args.pin is None else args.pin,
             **tags,
         ).items():
             if not np.array_equal(meta[k], v):
                 raise ValueError(k)
     if exact is not None and (args.out / "exact.f64").read_bytes() != exact.astype("<f8").tobytes():
         raise ValueError("discrete solution mismatch")
-    x = solve(A, b)
+    def lifted(pin):
+        keep = np.arange(len(b)) != ids[2 * len(ops[0]) + pin]
+        v = np.zeros_like(b)
+        v[keep] = solve(A[keep][:, keep], b[keep])
+        return v
+
+    x = lifted(0) if args.pin is None else solve(A, b)
     primary = physical(x, ids, ops)
     report = {"reference": residual(A, b, x, field)}
     if exact is not None:
         report["known"] = errors(ops, primary, physical(exact, ids, ops))
-    if not args.poisson:
+    if args.pin is None:
+        y = lifted(ops[7].shape[0] - 1)
+        report["alternate"] = residual(A, b, y, field)
+        report["gauge"] = errors(ops, physical(y, ids, ops), primary)
+    elif not args.poisson:
         other = ops[7].shape[0] - 1 if args.pin == 0 else 0
         C, g, f, j, _ = system(ops, args.load, other, False, args.seed)
         y = solve(C, g)
@@ -109,7 +119,7 @@ def run(args):
         v = np.fromfile(args.solution, dtype="<f8")
         report["trial"] = residual(A, b, v, field)
         report["vs_reference"] = errors(ops, physical(v, ids, ops), primary)
-        if not args.poisson:
+        if not args.poisson and args.pin is not None:
             report["trial"]["omitted"] = omitted(v)
     return report
 
