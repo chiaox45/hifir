@@ -64,7 +64,23 @@ def build(out):
     order_probe::exercise<hif::BiPermMatrix<int>, Matrix, Vec>();
     return 0;
   }
-  require(argc == 4, "order CASE off|trace stock|auto|PLAN");""",
+  require(argc == 4 || argc == 5, "order CASE off|trace stock|auto|PLAN [project|FULL]");""",
+        ),
+        (
+            "int main(int argc, char** argv) try {",
+            '#include "order/Paired.hpp"\nint main(int argc, char** argv) try {',
+        ),
+        (
+            "[](int, const Vec&) {}",
+            'Checkpoint{argc == 5 ? "base" : ""}',
+        ),
+        (
+            "  return ok ? 0 : 1;",
+            """  if (argc == 5) {
+    audit.solve(n + 1);
+    paired(argv[4], G, A, b, field, ptr, col, val);
+  }
+  return ok ? 0 : 1;""",
         ),
         (
             "  hif::HoldTrace t;",

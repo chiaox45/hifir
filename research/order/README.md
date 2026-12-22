@@ -72,3 +72,39 @@ separate selector and transient storage belong in peak process measurements.
 Factor slots include the terminal square once. Always inspect actual slots
 and bytes separately from numerical outcomes. A tied ordering supplies one
 observation. Pressure errors use the mass-centered gauge.
+
+## Paired Stokes controls
+
+Use the square generator with its original numbering. The optional
+`--full-pressure` flag keeps every pressure equation. For discrete loads
+it multiplies the full matrix by the original signs before any gauge
+change. The reference command with the same flag uses two principal
+solves and checks their zero lifts against every original equation.
+
+With the build and resource limits above, run the following from the root
+in fresh directories. Both orders support the same controls.
+
+```sh
+python3 research/stokes/assemble.py 36 1 smooth pin
+python3 research/stokes/assemble.py 36 1 smooth full --full-pressure
+mkdir bc ad
+(cd bc && ulimit -v 3145728 && ../isolated/probe ../full trace stock project >log 2>audit)
+(cd ad && ulimit -v 3145728 && ../isolated/probe ../pin trace stock ../full >log 2>audit)
+python3 research/stokes/reference.py 36 1 smooth full --full-pressure --solution bc/solution.f64
+```
+
+The first replay always uses the exported system and unmodified inverse.
+The optional final argument starts a second zero-start solve with the
+same factor object. Use `project` only on a full system. This subtracts
+the Euclidean pressure mean before and after each inverse call, including
+cycle updates. Each `project` row gives the two removed means. A path
+instead supplies a full system for a p0-pinned replay. The probe checks
+its restriction, deletes the first pressure component on inverse input
+and inserts zero on output. Geometry, compatibility and nullity checks
+remain the caller's responsibility.
+
+The `control` line separates the histories. Exit 0 or 1 and `solution.f64`
+describe the first solve. Read both `solve` lines separately. Paired runs
+write `baseSTEP.f64` and `controlSTEP.f64` at every true residual, including
+the final one. Timings include checkpoint writes. Use the full export for
+both control residuals. For field errors center with the consistent mass.

@@ -136,10 +136,10 @@ def smooth(nodes, cells, area, poisson, swirl):
 
 
 def system(ops, load, pin=0, poisson=False, seed=19):
-    """Return pinned system, effective RHS, original field and maps, known vector."""
+    """Return system (pin=None retains all Stokes pressures), effective RHS, original field and maps, known vector."""
     nodes, _edges, cells, fixed, area, K, B, M, L = ops
     nv, nt = M.shape[0], len(nodes)
-    if not 0 <= pin < nv or (poisson and load == "patch"):
+    if (pin is None and poisson) or (pin is not None and not 0 <= pin < nv) or (poisson and load == "patch"):
         raise ValueError("invalid pressure pin or patch")
     free = np.flatnonzero(~fixed)
     if poisson:
@@ -147,7 +147,10 @@ def system(ops, load, pin=0, poisson=False, seed=19):
         full = L
         field = np.full(nv, 5)
     else:
-        keep = np.r_[free, nt + free, 2 * nt + np.delete(np.arange(nv), pin)]
+        pressures = np.arange(nv)
+        if pin is not None:
+            pressures = np.delete(pressures, pin)
+        keep = np.r_[free, nt + free, 2 * nt + pressures]
         full = sparse.bmat(
             [[K, None, B[:, :nt].T], [None, K, B[:, nt:].T], [B[:, :nt], B[:, nt:], None]],
             format="csr",
@@ -161,7 +164,7 @@ def system(ops, load, pin=0, poisson=False, seed=19):
     if load == "patch":
         x, y = nodes.T
         p = x[:nv] + y[:nv] - 1
-        exact = np.r_[x * x, -2 * x * y, p - p[pin]]
+        exact = np.r_[x * x, -2 * x * y, p if pin is None else p - p[pin]]
         known = exact[keep]
         lift = exact.copy()
         lift[keep] = 0
@@ -172,7 +175,7 @@ def system(ops, load, pin=0, poisson=False, seed=19):
         b = (f if poisson else np.r_[f, np.zeros(nv)])[keep]
     elif load == "discrete":
         exact = np.random.default_rng(seed).choice([-1.0, 1.0], size=len(field))
-        if not poisson:
+        if not poisson and pin is not None:
             exact[2 * nt :] -= exact[2 * nt + pin]
         known = exact[keep]
         b = A @ known
@@ -215,7 +218,7 @@ def export(args, ops, tags):
         cells=cells,
         fixed=fixed,
         ids=ids,
-        pin=-1 if args.poisson else args.pin,
+        pin=-1 if args.poisson or args.pin is None else args.pin,
         **tags,
     )
     if known is not None:
@@ -238,7 +241,10 @@ def arguments(parser):
     parser.add_argument("denominator", type=int, help="reciprocal compression parameter")
     parser.add_argument("load", choices=("smooth", "discrete", "patch", "swirl"))
     parser.add_argument("out", type=Path)
-    parser.add_argument("--pin", type=int, default=0)
+    gauge = parser.add_mutually_exclusive_group()
+    gauge.add_argument("--pin", type=int, default=0)
+    gauge.add_argument("--full-pressure", dest="pin", action="store_const", const=None,
+                       help="keep every Stokes pressure and continuity row")
     parser.add_argument("--seed", type=int, default=19)
     parser.add_argument("--order", type=int, help="seed of a simultaneous row/column permutation")
     parser.add_argument("--poisson", action="store_true")
