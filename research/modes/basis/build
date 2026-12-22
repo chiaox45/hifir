@@ -1,0 +1,4 @@
+set -eu
+python3 -B driver.py "$1"
+g++ -std=c++17 -O2 -DNDEBUG -fopenmp -I"$1/src" -Isrc -Iresearch "$1/research/replay/stock.cpp" -lopenblas -o "$1/probe"
+(cd "$1"; ./probe --self-test)

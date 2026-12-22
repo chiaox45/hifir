@@ -1,0 +1,17 @@
+set -eu
+root=$PWD
+for item in "$@"; do
+ IFS=: read -r case arm order mode <<< "$item"
+ dir="$root/$case/$arm"
+ test -s "$root/$case/input.json"
+ out="$dir-$order-$mode"
+ mkdir "$out"
+ (
+ cd "$out"
+ if [[ $mode == cal* ]]; then export CALIBRATE=1; else test -s "$root/calibration.json"; fi
+ if [[ $mode == calid || $mode == common ]]; then export TARGET="$root/fixed"; fi
+ /usr/bin/time -v -o timing "$root/probe1/probe" "$dir" trace "$order" >log 2>audit
+ echo done > complete
+ )
+ echo "$item $(date -u)"
+done
