@@ -20,9 +20,17 @@ def instrument(out):
             """struct Scaled {
   const hif::DefaultHIF& G;
   double c;
+  const Vec* left = nullptr;
+  const Vec* right = nullptr;
+  bool capture = true;
   void solve(const Vec& b, Vec& x) const {
     G.solve(b, x);
-    for (size_t i = 0; i < x.size(); ++i) x[i] *= c;
+    if (c != 1.)
+      for (size_t i = 0; i < x.size(); ++i) x[i] *= c;
+    if (left) {
+      const double t = hif::inner(b, right->cbegin());
+      for (size_t i = 0; i < x.size(); ++i) x[i] += t * (*left)[i];
+    }
   }
 };
 
@@ -32,7 +40,7 @@ def instrument(out):
             "      ++steps;",
             """      ++steps;
       // Extra diagnostic applications occur exclusively in the replay pass.
-      if constexpr (std::is_same_v<Inverse, Scaled>) {
+      if constexpr (std::is_same_v<Inverse, Scaled>) if (G.capture) {
         double coeff[restart];
         Vec sum(n), dx(n);
         std::fill_n(sum.begin(), n, 0.);
@@ -77,6 +85,42 @@ def instrument(out):
         const auto key = std::to_string(c) + "-";
         std::printf("replay %.17g\\n", c);
         solve(A, Scaled{G, c}, b, trial, Checkpoint{key});
+      }
+    }
+    if (std::filesystem::exists(dir / "arms.f64")) {
+      auto raw = read_array<double>(dir / "arms.f64", 5 * n);
+      Vec u(n), a(n), sham(n), left(n), target(n), temp(n), trial(n);
+      std::copy_n(raw.data(), n, u.begin());
+      std::copy_n(raw.data() + n, n, a.begin());
+      std::copy_n(raw.data() + 2 * n, n, sham.begin());
+      for (char id : std::string("BRSC")) {
+        const std::string key(1, id);
+        const auto begin = Clock::now();
+        if (id != 'B') {
+          G.solve(id == 'C' ? a : u, temp);
+          for (size_t i = 0; i < n; ++i)
+            left[i] = raw[(id == 'C' ? 4 : 3) * n + i] - temp[i];
+        }
+        Scaled arm{G, 1., id == 'B' ? nullptr : &left,
+                   id == 'S' ? &sham : (id == 'C' ? &a : &u), false};
+        const auto setup = std::chrono::duration<double>(Clock::now() - begin);
+        if (id != 'B') order_probe::dump(key + "left", left);
+        std::printf("arm %c %.17g\\n", id, setup.count());
+        for (const auto& v : {&u, &a, &sham, &b}) {
+          arm.solve(*v, target);
+          const std::string which = v == &u ? "u" : v == &a ? "a" : v == &b ? "b" : "s";
+          order_probe::dump(key + which, target);
+        }
+        const auto t0 = Clock::now();
+        for (int i = 0; i < 100; ++i) arm.solve(b, target);
+        const auto apply = std::chrono::duration<double>(Clock::now() - t0).count() / 100;
+        const auto t1 = Clock::now();
+        const bool passed = solve(A, arm, b, trial, [](int, const Vec&) {});
+        const auto dt = std::chrono::duration<double>(Clock::now() - t1).count();
+        std::printf("elapsed %c %d %.17g %.17g\\n", id, int(passed), apply, dt);
+        order_probe::dump(key + "final", trial);
+        arm.capture = true;
+        solve(A, arm, b, trial, Checkpoint{key + "-"});
       }
     }
   }""",

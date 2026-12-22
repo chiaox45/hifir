@@ -14,9 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stokes"))
 import assemble
 
 
-def matched(n, stagger=False):
+def matched(n, stagger=False, source=None):
     """Optionally alternate strip widths 5h/4 and 3h/4, preserving topology."""
-    grid, scale, nodes, edges, cells, fixed = assemble.mesh(n, 1)
+    grid, scale, nodes, edges, cells, fixed = (
+        assemble.mesh(n, 1) if source is None else source
+    )
     if stagger:
         grid = grid * 4
         grid[:, 0] += n * ((grid[:, 0] // (4 * n)) % 2)

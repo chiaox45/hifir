@@ -57,3 +57,49 @@ onto AGb. This fixture measures implementation accuracy only.
   The baseline solve time includes checkpoint writes. Use an unmodified
   replay for timing comparisons. Diagnostic work and storage grow with
   steps and problem size, so keep this option to small controls.
+
+## Paired panel
+
+The following commands use the same environment, limits and isolated build as
+above, plus GNU time. Launch from a fresh directory under the research runner
+with one CPU, serialized with other references. Set R to the absolute source
+root and P to the isolated probe. Keep the original outputs for audit.
+
+```sh
+mkdir dev held
+python3 -B "$R/research/modes/panel.py" dev "$P" dev
+python3 -B "$R/research/modes/bands.py" dev held/bands.json
+sha256sum held/bands.json
+```
+
+Record the bands and their digest before exposure. For a reproduction pass
+the recorded local digest as SHA. The script checks it before assembly.
+
+```sh
+python3 -B "$R/research/modes/panel.py" held "$P" held "$SHA"
+python3 -B "$R/research/modes/rescore.py" held/32-scalar
+```
+
+The panel uses the original smooth Stokes load and unit scalar volume load.
+An alternate mesh remaps x by adding 0.2 sin(2πx)/(2π) before midpoint
+construction. The scalar-only comparison builds uniform triangles without
+the multiple-of-six restriction of the tent warp. Modes and actions are in
+original active coordinates. The pressure oracle uses sparse B Bᵀ on the
+Euclidean quotient, then mass centers for scoring. The velocity oracle
+applies the inverse of the restricted squared velocity stiffness via a
+sparse saddle solve and verifies projected eigen-residuals. No pressure
+Schur complement is assembled. Compare only if the cluster boundary,
+field count and image ranks agree. Check the recorded residuals.
+
+Read meta.json for reference, spectra, image angles and discovery cost,
+stock.json and auto.json for order, timings, action decompositions and
+true histories. Factor and scale digests hash sorted basenames and their
+contents. For raw actions the columns in case/images.f64 follow the order
+in data.npz, followed by the normalized load. The diagnostic replay
+keeps a single HIF instance for stock B, smooth R, sham S and algebraic C.
+The five rows of arms.f64 are the smooth image, algebraic image, sham
+direction and the two inverse images respectively. Each arm's time record
+contains the pass flag, seconds per apply averaged over 100 calls and one
+solve time in seconds without diagnostic checkpoint writes. Arm setup is
+separate and excludes discovery. Raw time files give process peak KiB.
+The independent calculation in rescore.py is an author self-check.
