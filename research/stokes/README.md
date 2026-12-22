@@ -116,3 +116,25 @@ IDs from incoming IDs separately for each axis to recover static exclusions.
 It removes accepted IDs only on committed attempts and reports remaining
 IDs by field before the terminal solve. The counts do not identify the
 preprocessing algorithm. Read that from a separate INFO log if needed.
+
+### Thin P2 components on the unpinned Phase V square
+
+Run `python research/stokes/test_thin_space.py` for the element, permutation
+and least-squares checks. For the paired diagnostic run
+`python research/stokes/thin_space.py /data/CL-182/solver` with NumPy and
+SciPy. It reads private unpinned smooth exports and saved step-30 iterates
+from the Phase V harness at 8e482b9cbf61dff383fb8d0698c92e25f99dce57.
+The Python diagnostic runs directly on the integration branch with those
+files. It neither builds factors nor runs an intervention.
+
+Each JSON line describes one square. The graph uses negative off-diagonals
+on positive-diagonal rows of the original symmetric matrix. Its threshold
+is exploratory and depends on scaling. At unity it should find no edges.
+On distorted inputs the check requires exact equality with the geometric
+constraint edges in both components. Counts of pairs and chains are per
+scalar field. For each image space the three fractions are Euclidean norm
+ratios of projections of the load, AMD residual and AUTO residual, in that
+order. The columns are component indicators mapped by the full operator.
+For a fraction f the best relative residual attainable by adding only those
+fields to that iterate is sqrt(1-f²). This does not constrain a refactorization
+or a new Krylov search. Only a small Gram matrix is densified.
